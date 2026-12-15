@@ -5,7 +5,7 @@ import {
 import { load, save, exportJSON, parseImport } from "./store.js";
 import { h, svg, icon } from "./dom.js";
 import { ART } from "./furniture-art.js";
-import { FURNITURE, floorTone, findOnPlan, removeArea, rotateItem, nextName, roomAt, rectPts, snap, polyArea, dueCounts, validLayout, mergeLayout } from "./plan.js";
+import { FURNITURE, floorTone, roomWalls, findOnPlan, removeArea, rotateItem, nextName, roomAt, rectPts, snap, polyArea, dueCounts, validLayout, mergeLayout } from "./plan.js";
 import { createPlanView } from "./planview.js";
 
 let state = load();
@@ -356,7 +356,7 @@ function areaSheet(areaId) {
   const where = findOnPlan(state, areaId);
   const tasks = state.tasks.filter((t) => t.areaId === areaId).sort((a, b) => daysUntil(a, today) - daysUntil(b, today));
   let meta = "Not on the floor plan";
-  if (where?.room) meta = `Room · ${polyArea(where.room.pts).toFixed(1)} m²`;
+  if (where?.room) meta = `Room · ${polyArea(roomWalls(where.room)).toFixed(1)} m²`;
   if (where?.item) {
     const room = where.level.rooms.find((r) => r.id === where.item.roomId);
     meta = `${FURNITURE[where.item.type]?.label ?? "Furniture"}${room ? ` · in ${areaName(room.areaId)}` : ""}`;
@@ -455,7 +455,7 @@ function renderHome() {
     c.today ? h("button", { class: "chip accent", onclick: toDue }, h("i", { class: "dot" }), `${c.today} due today`) : null,
     c.overdue ? h("button", { class: "chip late", onclick: toDue }, `${c.overdue} overdue`) : null,
     !c.total ? h("span", { class: "chip" }, "All caught up") : null,
-    room ? h("button", { class: "chip", onclick: () => openSheet(() => areaSheet(room.areaId)) }, `${polyArea(room.pts).toFixed(1)} m²`) : null,
+    room ? h("button", { class: "chip", onclick: () => openSheet(() => areaSheet(room.areaId)) }, `${polyArea(roomWalls(room)).toFixed(1)} m²`) : null,
   ].filter(Boolean));
   const editBtn = h("button", { class: `pill ${pv.editing ? "primary" : ""}`, "aria-pressed": String(pv.editing), onclick: () => { pv.setEditing(!pv.editing); render(); } },
     pv.editing ? null : icon("edit"), pv.editing ? "Done" : "Edit");

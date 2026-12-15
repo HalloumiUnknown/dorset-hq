@@ -208,7 +208,6 @@ button.link { background: none; box-shadow: none; color: var(--accent); padding:
 
 .item { cursor: pointer; outline: none; transition: opacity .3s var(--ease), filter .25s var(--ease); }
 .item .hit { fill: transparent; }
-.item.mini { pointer-events: none; }
 .item:hover, .item:focus-visible { filter: drop-shadow(0 0 3px var(--accent)); }
 .editing .item { cursor: move; }
 .item.dragging { filter: drop-shadow(0 10px 14px rgba(0, 0, 0, .25)); }

@@ -3,7 +3,7 @@
 // all editable). Geometry and view maths live in plan.js (unit-tested); this file only touches the DOM.
 import { svg } from "./dom.js";
 import {
-  GRID, snap, rectPts, fitView, zoomAt, toWorld, bounds, drawOrder, houseRooms, floorTone, smoothPathD, labelFit,
+  GRID, snap, roomWalls, fitView, zoomAt, toWorld, bounds, drawOrder, houseRooms, floorTone, smoothPathD, labelFit,
   planBounds, footprint, dueCounts, insertVertex, removeVertexIfMerged,
 } from "./plan.js";
 import { ART } from "./furniture-art.js";
@@ -42,10 +42,8 @@ export function createPlanView({ getState, getToday, onOpen, onEnterRoom, onChan
     if (!fitCache.has(key)) { if (fitCache.size > 300) fitCache.clear(); fitCache.set(key, labelFit(pts, text, holes)); }
     return fitCache.get(key);
   };
-  // Prefer clear floor; if the furniture leaves too little room, sit over it (the halo keeps it readable).
-  function roomLabel(room, text, holes, furniture) {
-    let f = cachedFit(room.pts, text, [...holes, ...furniture]);
-    if (furniture.length) { const open = cachedFit(room.pts, text, holes); if (!f?.size || (open?.size ?? 0) > f.size * 1.6) f = open; }
+  function roomLabel(room, text, holes) {
+    const f = cachedFit(room.pts, text, holes);
     if (!f?.size) return null;
     return svg("text", { class: "label", "data-x": f.x, "data-y": f.y, "data-size": f.size, "data-lines": f.lines.length },
       ...f.lines.map((t, i) => svg("tspan", { dy: i === 0 ? `${-(f.lines.length - 1) * 0.6}em` : "1.2em" }, t)));
@@ -68,14 +66,12 @@ export function createPlanView({ getState, getToday, onOpen, onEnterRoom, onChan
     return el;
   }
 
-  function itemShape(it, interactive) {
+  function itemShape(it) {
     const fp = footprint(it), art = Object.hasOwn(ART, it.type) ? ART[it.type] : ART.table;
     const inner = svg("g", { transform: `translate(${fp.w / 2} ${fp.h / 2}) rotate(${it.rot}) translate(${-it.w / 2} ${-it.h / 2})` },
       svg("rect", { class: "hit", width: it.w, height: it.h }),
       ...art(it.w, it.h).map(([tag, attrs]) => svg(tag, attrs)));
-    const g = interactive
-      ? svg("g", { class: "item", "data-kind": "item", "data-id": it.id, tabindex: 0, role: "button", "aria-label": areaName(it.areaId) }, inner)
-      : svg("g", { class: "item mini", "aria-hidden": "true" }, inner);
+    const g = svg("g", { class: "item", "data-kind": "item", "data-id": it.id, tabindex: 0, role: "button", "aria-label": areaName(it.areaId) }, inner);
     g.style.transform = `translate(${it.x}px, ${it.y}px)`;
     return g;
   }
@@ -87,11 +83,13 @@ export function createPlanView({ getState, getToday, onOpen, onEnterRoom, onChan
     const roomEls = [], wallEls = [], itemEls = [], labelEls = [], badgeEls = [], handleEls = [];
 
     for (const room of rooms) {
-      const b = bounds(room.pts), name = areaName(room.areaId);
+      // The house plan draws each room's outline; an open room draws its own detailed walls.
+      const pts = focus ? roomWalls(room) : room.pts;
+      const b = bounds(pts), name = areaName(room.areaId);
       const all = dueCounts(st.tasks, [room.areaId, ...roomItems(room).map((i) => i.areaId)], today);
       const shape = () => room.surface === "pool"
-        ? svg("path", { d: smoothPathD(room.pts) })
-        : svg("polygon", { points: room.pts.map((p) => p.join(",")).join(" ") });
+        ? svg("path", { d: smoothPathD(pts) })
+        : svg("polygon", { points: pts.map((p) => p.join(",")).join(" ") });
       roomEls.push(svg("g", {
         class: `room t-${floorTone(room, name)} ${room.outdoor ? "outdoor" : ""} ${all.total ? "has-due" : ""}`, "data-kind": "room", "data-id": room.id,
         tabindex: 0, role: "button", "aria-label": `${name}${all.total ? `, ${all.total} due` : ""}`,
@@ -99,20 +97,16 @@ export function createPlanView({ getState, getToday, onOpen, onEnterRoom, onChan
       if (!room.outdoor) wallEls.push(shape());
       if (!focus) {
         // Shapes drawn above this one (the house on a lawn) that overlap it: the label keeps out of them.
-        // Furniture in the room counts too, so the name sits on clear floor.
+        // The house plan stays simple: no furniture.
         const above = rooms.slice(rooms.indexOf(room) + 1).filter((o) => { const ob = bounds(o.pts); return ob.minX < b.maxX && ob.maxX > b.minX && ob.minY < b.maxY && ob.maxY > b.minY; });
-        const furniture = roomItems(room).map((it) => { const f = footprint(it); return rectPts(it.x, it.y, f.w, f.h); });
-        labelEls.push(roomLabel(room, name, above.map((o) => o.pts), furniture));
-        // The overview shows furniture too (not tappable: a tap opens the room), so edits made inside
-        // a room show on the house plan.
-        for (const it of roomItems(room)) itemEls.push(itemShape(it, false));
+        labelEls.push(roomLabel(room, name, above.map((o) => o.pts)));
         badgeEls.push(badge(b.maxX, b.minY, all));
       }
       if (editing) {
-        room.pts.forEach((p, i) => {
+        pts.forEach((p, i) => {
           handleEls.push(svg("circle", { class: "handle", "data-kind": "vertex", "data-id": room.id, "data-idx": i, "data-x": p[0], "data-y": p[1], "data-r": 7 }));
           if (focus) { // midpoints: drag one to add a corner
-            const q = room.pts[(i + 1) % room.pts.length];
+            const q = pts[(i + 1) % pts.length];
             handleEls.push(svg("circle", { class: "handle mid", "data-kind": "mid", "data-id": room.id, "data-idx": i, "data-x": (p[0] + q[0]) / 2, "data-y": (p[1] + q[1]) / 2, "data-r": 5 }));
           }
         });
@@ -122,7 +116,7 @@ export function createPlanView({ getState, getToday, onOpen, onEnterRoom, onChan
     if (focus) {
       for (const it of roomItems(focus)) {
         const fp = footprint(it);
-        itemEls.push(itemShape(it, true));
+        itemEls.push(itemShape(it));
         labelEls.push(label(it.x + fp.w / 2, it.y + fp.h / 2, fp.w, fp.h, areaName(it.areaId), "label item-label"));
         badgeEls.push(badge(it.x + fp.w, it.y, dueCounts(st.tasks, [it.areaId], today)));
       }
@@ -154,7 +148,7 @@ export function createPlanView({ getState, getToday, onOpen, onEnterRoom, onChan
       const house = houseRooms(level().rooms);
       return planBounds({ rooms: whole || !house.length ? level().rooms : house, items: [] });
     }
-    return planBounds({ rooms: [room], items: roomItems(room) });
+    return planBounds({ rooms: [{ pts: roomWalls(room) }], items: roomItems(room) });
   }
 
   // Cheap per-frame update: transform, constant-size text, badges and handles.
@@ -242,8 +236,8 @@ export function createPlanView({ getState, getToday, onOpen, onEnterRoom, onChan
       else if (editing && g.kind === "room" && !focusId) g = { ...g, type: "room", orig: structuredClone(level()) };
       else if (editing && g.kind === "vertex") g = { ...g, type: "vertex" };
       else if (editing && g.kind === "mid") {
-        const room = level().rooms.find((r) => r.id === g.id);
-        room.pts = insertVertex(room.pts, g.idx);
+        const room = editable(g.id), k = shapeKey();
+        room[k] = insertVertex(room[k], g.idx);
         g = { ...g, type: "vertex", idx: g.idx + 1 };
       } else g.type = "pan";
     }
@@ -253,9 +247,9 @@ export function createPlanView({ getState, getToday, onOpen, onEnterRoom, onChan
       g.el.style.transform = `translate(${g.item.x}px, ${g.item.y}px)`;
     } else if (g.type === "room") moveRoom(snap(dx / view.s), snap(dy / view.s));
     else if (g.type === "vertex") {
-      const room = level().rooms.find((r) => r.id === g.id);
+      const room = editable(g.id);
       const [wx, wy] = toWorld(view, p[0], p[1]);
-      room.pts[g.idx] = [snap(wx), snap(wy)];
+      room[shapeKey()][g.idx] = [snap(wx), snap(wy)];
       queueRender();
     }
   });
@@ -268,16 +262,18 @@ export function createPlanView({ getState, getToday, onOpen, onEnterRoom, onChan
     for (const l of labelsG.children) l.style.opacity = "0";
   }
 
+  // Moving a room on the house plan moves only its outline; inside the room nothing changes.
   function moveRoom(dx, dy) {
-    const lv = level();
-    const room = lv.rooms.find((r) => r.id === g.id), o = g.orig.rooms.find((r) => r.id === g.id);
+    const room = level().rooms.find((r) => r.id === g.id), o = g.orig.rooms.find((r) => r.id === g.id);
     room.pts = o.pts.map(([x, y]) => [snap(x + dx), snap(y + dy)]);
-    for (const it of lv.items) {
-      if (it.roomId !== g.id) continue;
-      const oi = g.orig.items.find((i) => i.id === it.id);
-      it.x = snap(oi.x + dx); it.y = snap(oi.y + dy);
-    }
     queueRender();
+  }
+  // Corner edits: on the house plan they change the outline; inside a room, the room's own walls.
+  const shapeKey = () => (focusId ? "walls" : "pts");
+  function editable(id) {
+    const room = level().rooms.find((r) => r.id === id);
+    if (focusId && !room.walls) room.walls = structuredClone(room.pts);
+    return room;
   }
 
   function finishDrag(save = true) {
@@ -291,8 +287,8 @@ export function createPlanView({ getState, getToday, onOpen, onEnterRoom, onChan
       setTimeout(() => { el.classList.remove("settle"); queueRender(); }, 450);
       if (save) onChange();
     } else if (g.type === "vertex") {
-      const room = level().rooms.find((r) => r.id === g.id);
-      room.pts = removeVertexIfMerged(room.pts, g.idx);
+      const room = editable(g.id), k = shapeKey();
+      room[k] = removeVertexIfMerged(room[k], g.idx);
       queueRender();
       if (save) onChange();
     } else if (g.type === "room" && save) onChange();
