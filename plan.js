@@ -99,6 +99,11 @@ export function roomAt(level, pt) {
   return null;
 }
 
+// A room has two shapes: pts, its simple outline on the house plan, and walls, its own detailed
+// shape in the room view (starts as a copy of pts). Editing inside a room changes only walls and
+// furniture, never the house plan.
+export const roomWalls = (room) => room.walls ?? room.pts;
+
 // The house itself: the largest group of indoor rooms that touch each other (so a separate shed or
 // granny flat doesn't count). The plan opens fitted to this.
 export function houseRooms(rooms) {
@@ -229,8 +234,8 @@ export function validPlan(plan) {
     str(lv.id) && Array.isArray(lv.rooms) && Array.isArray(lv.items) &&
     lv.rooms.every((r) => str(r.id) && str(r.areaId) && (r.outdoor === undefined || typeof r.outdoor === "boolean") &&
       (r.surface === undefined || SURFACES.includes(r.surface)) &&
-      Array.isArray(r.pts) && r.pts.length >= 3 && r.pts.length <= 64 &&
-      r.pts.every((p) => Array.isArray(p) && p.length === 2 && num(p[0]) && num(p[1]))) &&
+      [r.pts, r.walls ?? r.pts].every((ps) => Array.isArray(ps) && ps.length >= 3 && ps.length <= 64 &&
+        ps.every((p) => Array.isArray(p) && p.length === 2 && num(p[0]) && num(p[1])))) &&
     lv.items.every((i) => str(i.id) && str(i.areaId) && Object.hasOwn(FURNITURE, i.type) && [i.x, i.y].every(num) &&
       [i.w, i.h].every((v) => num(v) && v > 0) && [0, 90, 180, 270].includes(i.rot) && (i.roomId === null || str(i.roomId))));
 }
@@ -342,7 +347,8 @@ export function mergeLayout(state, layout) {
     used.add(area.id);
     const old = oldRooms.find((o) => o.areaId === area.id);
     return { id: old?.id ?? uid(), areaId: area.id, pts: r.pts.map(([x, y]) => [r2(x), r2(y)]),
-      ...(r.outdoor || r.surface ? { outdoor: true } : {}), ...(r.surface ? { surface: r.surface } : {}) };
+      ...(r.outdoor || r.surface ? { outdoor: true } : {}), ...(r.surface ? { surface: r.surface } : {}),
+      ...(old?.walls ? { walls: old.walls } : {}) };
   });
   for (const o of oldRooms) {
     if (used.has(o.areaId)) continue;

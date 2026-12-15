@@ -4,7 +4,7 @@ import {
   snap, rectPts, pointInPoly, polyArea, centroid, footprint, itemCentre, rotateItem, roomAt,
   fitView, zoomAt, toWorld, isNear, clampScale, MAX_SCALE, MIN_SCALE, NEAR_SCALE,
   ensurePlan, validPlan, removeArea, findOnPlan, nextName, dueCounts, FURNITURE, planBounds,
-  drawOrder, floorTone, labelFit, smoothPathD, houseRooms,
+  drawOrder, floorTone, labelFit, smoothPathD, houseRooms, roomWalls,
 } from "../plan.js";
 import { ART } from "../furniture-art.js";
 import { seedState } from "../logic.js";
@@ -282,4 +282,25 @@ test("houseRooms: the biggest group of touching indoor rooms, without a separate
   ];
   assert.deepEqual(houseRooms(rooms).map((r) => r.id).sort(), ["a", "b", "c"]);
   assert.deepEqual(houseRooms([]), []);
+});
+
+test("a room's own walls are separate from its outline on the house plan", () => {
+  const state = seedState(); ensurePlan(state);
+  const lv = state.plan.levels[0], room = lv.rooms[0];
+  assert.equal(roomWalls(room), room.pts); // starts as the outline
+  const outline = structuredClone(room.pts);
+  room.walls = [...structuredClone(room.pts), [0, 5]];
+  room.walls[0] = [-1, -1];
+  assert.deepEqual(room.pts, outline);       // house plan unchanged
+  assert.equal(roomWalls(room).length, 5);
+  assert.ok(validPlan(state.plan));
+  room.walls = [[0, 0], [1, 1]];             // too few corners
+  assert.equal(validPlan(state.plan), false);
+  room.walls = [[0, 0], [4, 0], [4, 3]];
+  // Re-importing a layout keeps the room's own walls.
+  const name = state.areas.find((a) => a.id === room.areaId).name;
+  mergeLayout(state, { app: "dorset-hq-layout", rooms: [{ name, pts: rectPts(10, 10, 5, 5) }] });
+  const after = state.plan.levels[0].rooms[0];
+  assert.deepEqual(after.pts[0], [10, 10]);
+  assert.deepEqual(after.walls, [[0, 0], [4, 0], [4, 3]]);
 });
