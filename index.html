@@ -4,7 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
-  <meta name="theme-color" content="#1f6f5c">
+  <meta name="theme-color" content="#f7f7f4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0e0f0f" media="(prefers-color-scheme: dark)">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Dorset HQ">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -18,11 +19,13 @@
   <main id="view" aria-live="polite"></main>
   <div id="toast" role="status" hidden></div>
   <dialog id="dlg"></dialog>
+  <dialog id="sheet" class="sheet" aria-label="Details"></dialog>
   <nav aria-label="Main">
-    <button data-tab="due"><span>✅</span>Due</button>
-    <button data-tab="areas"><span>🏠</span>Areas</button>
-    <button data-tab="templates"><span>📋</span>Templates</button>
-    <button data-tab="settings"><span>⚙️</span>Settings</button>
+    <button data-tab="home">Home</button>
+    <button data-tab="due">Due</button>
+    <button data-tab="areas">Areas</button>
+    <button data-tab="templates">Templates</button>
+    <button data-tab="settings">Settings</button>
   </nav>
   <script type="module" src="app.js"></script>
 </body>
