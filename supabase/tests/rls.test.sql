@@ -423,7 +423,10 @@ begin
          string_agg(format('#%s %s -- %s', n, name, detail), E'\n' order by n) filter (where not ok)
     into total, bad, report from tests.results;
   if bad = 0 then
-    raise exception 'RLS TESTS PASSED: % of %', total, total;
+    -- List why each refused probe was refused, so a refusal for the wrong reason (e.g. a typo) is visible.
+    select string_agg(format('#%s %s -- %s', n, name, detail), E'\n' order by n) into report
+      from tests.results where detail ~ '^[0-9A-Z]{5}: ';
+    raise exception E'RLS TESTS PASSED: % of %\nRefusal reasons:\n%', total, total, report;
   else
     raise exception E'RLS TESTS FAILED: % of %\n%', bad, total, report;
   end if;
