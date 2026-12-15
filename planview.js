@@ -3,9 +3,10 @@
 // all editable). Geometry and view maths live in plan.js (unit-tested); this file only touches the DOM.
 import { svg } from "./dom.js";
 import {
-  FURNITURE, GRID, snap, fitView, zoomAt, toWorld, centroid, bounds,
+  GRID, snap, fitView, zoomAt, toWorld, bounds, drawOrder, houseRooms, floorTone, smoothPathD, labelFit,
   planBounds, footprint, dueCounts, insertVertex, removeVertexIfMerged,
 } from "./plan.js";
+import { ART } from "./furniture-art.js";
 
 const TAP_SLOP = 6; // px a pointer may move and still count as a tap
 
@@ -13,8 +14,8 @@ export function createPlanView({ getState, getToday, onOpen, onEnterRoom, onChan
   const root = svg("svg", { class: "plan", role: "application", "aria-label": "Floor plan" });
   const world = svg("g", { class: "world" });
   const gridG = svg("g", { class: "grid" });
-  const roomsG = svg("g"), itemsG = svg("g"), labelsG = svg("g"), badgesG = svg("g"), handlesG = svg("g");
-  world.append(gridG, roomsG, itemsG, labelsG, badgesG, handlesG);
+  const roomsG = svg("g"), wallsG = svg("g", { class: "walls" }), itemsG = svg("g"), labelsG = svg("g"), badgesG = svg("g"), handlesG = svg("g");
+  world.append(roomsG, gridG, wallsG, itemsG, labelsG, badgesG, handlesG);
   root.append(world);
 
   let view = null;          // { s, tx, ty }
@@ -34,7 +35,17 @@ export function createPlanView({ getState, getToday, onOpen, onEnterRoom, onChan
     return svg("g", { class: `pbadge ${counts.overdue ? "late" : ""}`, "data-x": x, "data-y": y },
       svg("circle", { r: 9 }), svg("text", { y: 0.5 }, counts.total));
   }
-  // Labels wrap onto two lines when that lets them be bigger (long names in small rooms).
+  // Room names: placed once per shape and name (labelFit is the slow part), sized each frame.
+  const fitCache = new Map();
+  function roomLabel(room, text, holes) {
+    const key = `${text}|${room.pts.join(";")}|${holes.map((hp) => hp.join(";")).join("|")}`;
+    if (!fitCache.has(key)) { if (fitCache.size > 300) fitCache.clear(); fitCache.set(key, labelFit(room.pts, text, holes)); }
+    const f = fitCache.get(key);
+    if (!f?.size) return null;
+    return svg("text", { class: "label", "data-x": f.x, "data-y": f.y, "data-size": f.size, "data-lines": f.lines.length },
+      ...f.lines.map((t, i) => svg("tspan", { dy: i === 0 ? `${-(f.lines.length - 1) * 0.6}em` : "1.2em" }, t)));
+  }
+  // Furniture labels wrap onto two lines when that lets them be bigger (long names in small rooms).
   function label(x, y, w, hgt, text, cls = "label") {
     const words = text.split(" ");
     let lines = [text];
@@ -55,18 +66,24 @@ export function createPlanView({ getState, getToday, onOpen, onEnterRoom, onChan
   function renderWorld() {
     const lv = level(), st = getState(), today = getToday(), focus = focusRoom();
     if (focusId && !focus) focusId = null;
-    const rooms = focus ? [focus] : lv.rooms;
-    const roomEls = [], itemEls = [], labelEls = [], badgeEls = [], handleEls = [];
+    const rooms = focus ? [focus] : drawOrder(lv.rooms);
+    const roomEls = [], wallEls = [], itemEls = [], labelEls = [], badgeEls = [], handleEls = [];
 
     for (const room of rooms) {
-      const [cx, cy] = centroid(room.pts), b = bounds(room.pts), name = areaName(room.areaId);
+      const b = bounds(room.pts), name = areaName(room.areaId);
       const all = dueCounts(st.tasks, [room.areaId, ...roomItems(room).map((i) => i.areaId)], today);
+      const shape = () => room.surface === "pool"
+        ? svg("path", { d: smoothPathD(room.pts) })
+        : svg("polygon", { points: room.pts.map((p) => p.join(",")).join(" ") });
       roomEls.push(svg("g", {
-        class: `room ${room.outdoor ? "outdoor" : ""} ${all.total ? "has-due" : ""}`, "data-kind": "room", "data-id": room.id,
+        class: `room t-${floorTone(room, name)} ${room.outdoor ? "outdoor" : ""} ${all.total ? "has-due" : ""}`, "data-kind": "room", "data-id": room.id,
         tabindex: 0, role: "button", "aria-label": `${name}${all.total ? `, ${all.total} due` : ""}`,
-      }, svg("polygon", { points: room.pts.map((p) => p.join(",")).join(" ") })));
+      }, shape()));
+      if (!room.outdoor) wallEls.push(shape());
       if (!focus) {
-        labelEls.push(label(cx, cy, b.maxX - b.minX, b.maxY - b.minY, name));
+        // Shapes drawn above this one (the house on a lawn) that overlap it: the label keeps out of them.
+        const above = rooms.slice(rooms.indexOf(room) + 1).filter((o) => { const ob = bounds(o.pts); return ob.minX < b.maxX && ob.maxX > b.minX && ob.minY < b.maxY && ob.maxY > b.minY; });
+        labelEls.push(roomLabel(room, name, above.map((o) => o.pts)));
         badgeEls.push(badge(b.maxX, b.minY, all));
       }
       if (editing) {
@@ -82,13 +99,10 @@ export function createPlanView({ getState, getToday, onOpen, onEnterRoom, onChan
 
     if (focus) {
       for (const it of roomItems(focus)) {
-        const f = FURNITURE[it.type] ?? FURNITURE.table;
-        const fp = footprint(it);
+        const fp = footprint(it), art = Object.hasOwn(ART, it.type) ? ART[it.type] : ART.table;
         const inner = svg("g", { transform: `translate(${fp.w / 2} ${fp.h / 2}) rotate(${it.rot}) translate(${-it.w / 2} ${-it.h / 2})` },
-          svg("rect", { class: "shape", width: it.w, height: it.h, rx: 0.06 }),
-          ...f.detail.map(([x, y, w, hh]) => (w === 0 || hh === 0)
-            ? svg("line", { class: "detail", x1: x * it.w, y1: y * it.h, x2: (x + w) * it.w, y2: (y + hh) * it.h })
-            : svg("rect", { class: "detail", x: x * it.w, y: y * it.h, width: w * it.w, height: hh * it.h, rx: 0.04 })));
+          svg("rect", { class: "hit", width: it.w, height: it.h }),
+          ...art(it.w, it.h).map(([tag, attrs]) => svg(tag, attrs)));
         const g = svg("g", { class: "item", "data-kind": "item", "data-id": it.id, tabindex: 0, role: "button", "aria-label": areaName(it.areaId) }, inner);
         g.style.transform = `translate(${it.x}px, ${it.y}px)`;
         itemEls.push(g);
@@ -98,8 +112,9 @@ export function createPlanView({ getState, getToday, onOpen, onEnterRoom, onChan
     }
 
     roomsG.replaceChildren(...roomEls);
+    wallsG.replaceChildren(...wallEls);
     itemsG.replaceChildren(...itemEls);
-    labelsG.replaceChildren(...labelEls);
+    labelsG.replaceChildren(...labelEls.filter(Boolean));
     badgesG.replaceChildren(...badgeEls.filter(Boolean));
     handlesG.replaceChildren(...handleEls);
     root.classList.toggle("focus", !!focus);
@@ -115,9 +130,13 @@ export function createPlanView({ getState, getToday, onOpen, onEnterRoom, onChan
     gridG.replaceChildren(...lines);
   }
 
-  function contentBounds() {
+  // whole: the whole property; otherwise the house itself (indoor rooms), which is where the plan opens.
+  function contentBounds(whole = false) {
     const room = focusRoom();
-    if (!room) return planBounds({ rooms: level().rooms, items: [] });
+    if (!room) {
+      const house = houseRooms(level().rooms);
+      return planBounds({ rooms: whole || !house.length ? level().rooms : house, items: [] });
+    }
     return planBounds({ rooms: [room], items: roomItems(room) });
   }
 
@@ -130,6 +149,12 @@ export function createPlanView({ getState, getToday, onOpen, onEnterRoom, onChan
     for (const el of labelsG.children) {
       for (const t of [el, ...el.children]) t.setAttribute("x", el.dataset.x);
       el.setAttribute("y", el.dataset.y);
+      if (el.dataset.size) { // room name: as large as fits, up to 15px; hidden below 7px
+        const px = Math.min(15, el.dataset.size * s);
+        el.setAttribute("font-size", px * inv);
+        el.style.visibility = px < 7 ? "hidden" : "";
+        continue;
+      }
       // Constant on-screen size, shrunk to fit (about 0.58em per character); hidden when too small.
       const max = el.classList.contains("item-label") ? 12 : 15;
       const px = Math.min(max, (el.dataset.w * s * 0.86) / (el.dataset.n * 0.58), (el.dataset.h * s * 0.8) / (el.dataset.lines * 1.2));
@@ -144,13 +169,16 @@ export function createPlanView({ getState, getToday, onOpen, onEnterRoom, onChan
   let renderQueued = 0;
   const queueRender = () => { if (!renderQueued) renderQueued = requestAnimationFrame(() => { renderQueued = 0; renderWorld(); }); };
 
-  function fit() {
+  function fit(whole = false) {
     const r = root.getBoundingClientRect();
     if (!r.width) { pendingFit = true; return; }
     pendingFit = false;
-    const top = 104, bottom = 72; // keep clear of the title and the toolbar
-    view = fitView(contentBounds(), r.width, r.height - top - bottom, Math.min(focusId ? 40 : 28, r.width * 0.08));
+    const top = focusId ? 112 : 150, bottom = 84; // keep clear of the title and the toolbar
+    const b = contentBounds(whole);
+    view = fitView(b, r.width, r.height - top - bottom, Math.min(focusId ? 40 : 16, r.width * 0.05));
     view.ty += top;
+    // The house sits just under the header rather than floating mid-screen; a single room stays centred.
+    if (!focusId) view.ty -= Math.max(0, b.minY * view.s + view.ty - top - 24);
     applyView();
   }
 
@@ -298,6 +326,7 @@ export function createPlanView({ getState, getToday, onOpen, onEnterRoom, onChan
     el: root,
     refresh() { renderGrid(); renderWorld(); if (!view) requestAnimationFrame(fit); },
     fit,
+    fitWhole: () => fit(true),
     zoomBy,
     get editing() { return editing; },
     get focus() { return focusRoom(); },
