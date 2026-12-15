@@ -126,3 +126,55 @@ test("planBounds covers rooms and furniture", () => {
   const b = planBounds({ rooms: [{ pts: rectPts(0, 0, 4, 4) }], items: [{ x: 5, y: 5, w: 1, h: 2, rot: 90 }] });
   assert.deepEqual(b, { minX: 0, minY: 0, maxX: 7, maxY: 6 });
 });
+
+import { insertVertex, removeVertexIfMerged, validLayout, mergeLayout } from "../plan.js";
+
+test("corners: add in the middle of an edge, remove by dropping on a neighbour", () => {
+  const sq = rectPts(0, 0, 4, 4);
+  const five = insertVertex(sq, 1); // edge (4,0)-(4,4)
+  assert.deepEqual(five[2], [4, 2]);
+  assert.equal(five.length, 5);
+  five[2] = [4.1, 0.1]; // dragged onto corner (4,0)
+  assert.deepEqual(removeVertexIfMerged(five, 2), sq);
+  assert.equal(removeVertexIfMerged(sq, 0).length, 4, "far from neighbours: kept");
+  const tri = [[0, 0], [1, 0], [1, 0.05]];
+  assert.equal(removeVertexIfMerged(tri, 2).length, 3, "never below 3 corners");
+});
+
+const layout = {
+  app: "dorset-hq-layout",
+  rooms: [
+    { name: "Room A", from: "Bedroom 1", pts: rectPts(10, 10, 3, 3) },
+    { name: "Kitchen", pts: rectPts(13, 10, 4, 3) },
+    { name: "Yard", outdoor: true, pts: rectPts(10, 0, 7, 9) },
+  ],
+};
+
+test("validLayout accepts layouts and rejects junk", () => {
+  assert.ok(validLayout(layout));
+  assert.equal(validLayout({ ...layout, app: "x" }), false);
+  assert.equal(validLayout({ ...layout, rooms: [{ name: "", pts: rectPts(0, 0, 1, 1) }] }), false);
+  assert.equal(validLayout({ ...layout, rooms: [{ name: "A", pts: [[0, 0], [1, 1]] }] }), false);
+  assert.equal(validLayout({ ...layout, rooms: [{ name: "A", outdoor: "yes", pts: rectPts(0, 0, 1, 1) }] }), false);
+});
+
+test("mergeLayout replaces rooms but keeps every task and moves furniture with its room", () => {
+  const s = seedState("2026-12-15");
+  ensurePlan(s);
+  const tasks = s.tasks.length;
+  const bed1 = s.plan.levels[0].rooms[0];
+  const first = { ...s.plan.levels[0].items[0] };
+  const r = mergeLayout(s, structuredClone(layout));
+  const lv = s.plan.levels[0];
+  assert.equal(r.rooms, 3);
+  assert.equal(s.tasks.length, tasks, "no tasks lost");
+  const roomA = lv.rooms.find((x) => s.areas.find((a) => a.id === x.areaId).name === "Room A");
+  assert.equal(roomA.areaId, bed1.areaId, "Bedroom 1 became Room A, keeping its tasks");
+  assert.ok(lv.items.every((i) => i.roomId === roomA.id), "furniture followed");
+  const moved = lv.items.find((i) => i.id === first.id);
+  assert.deepEqual([moved.x, moved.y], [first.x + 10, first.y + 10], "same place relative to the room corner");
+  assert.ok(lv.rooms.find((x) => x.outdoor), "outdoor flag kept");
+  assert.ok(!s.areas.some((a) => a.name === "Bedroom 2"), "empty sample rooms are dropped");
+  assert.ok(s.areas.some((a) => a.name === "Kitchen"), "same-name room reused");
+  assert.ok(validPlan(s.plan));
+});

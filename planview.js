@@ -1,15 +1,16 @@
-// Floor plan view: SVG rendering, pan / pinch-zoom, drag and drop, semantic zoom.
-// Geometry and view maths live in plan.js (unit-tested); this file only touches the DOM.
+// Floor plan view: SVG rendering, pan / pinch-zoom, drag and drop.
+// Two modes: the house overview (rooms only, kept simple) and a single room (its walls and furniture,
+// all editable). Geometry and view maths live in plan.js (unit-tested); this file only touches the DOM.
 import { svg } from "./dom.js";
 import {
-  FURNITURE, GRID, snap, fitView, zoomAt, toWorld, isNear, centroid, bounds, polyArea,
-  roomAt, planBounds, footprint, itemCentre, dueCounts,
+  FURNITURE, GRID, snap, fitView, zoomAt, toWorld, centroid, bounds,
+  planBounds, footprint, dueCounts, insertVertex, removeVertexIfMerged,
 } from "./plan.js";
 
 const TAP_SLOP = 6; // px a pointer may move and still count as a tap
 
-export function createPlanView({ getState, getToday, onOpen, onChange }) {
-  const root = svg("svg", { class: "plan far", role: "application", "aria-label": "Floor plan" });
+export function createPlanView({ getState, getToday, onOpen, onEnterRoom, onChange }) {
+  const root = svg("svg", { class: "plan", role: "application", "aria-label": "Floor plan" });
   const world = svg("g", { class: "world" });
   const gridG = svg("g", { class: "grid" });
   const roomsG = svg("g"), itemsG = svg("g"), labelsG = svg("g"), badgesG = svg("g"), handlesG = svg("g");
@@ -17,55 +18,83 @@ export function createPlanView({ getState, getToday, onOpen, onChange }) {
   root.append(world);
 
   let view = null;          // { s, tx, ty }
+  let houseView = null;     // remembered overview position while a room is open
   let editing = false;
+  let focusId = null;       // room id when a single room is open
   let frame = 0;
+  let pendingFit = false;   // fit asked for while hidden; done once the plan has a size
   const level = () => getState().plan.levels[0];
   const areaName = (id) => getState().areas.find((a) => a.id === id)?.name ?? "";
+  const focusRoom = () => level().rooms.find((r) => r.id === focusId) ?? null;
+  const roomItems = (room) => level().items.filter((i) => i.roomId === room.id);
 
   // ---------- rendering ----------
-  function badge(x, y, counts, cls) {
+  function badge(x, y, counts) {
     if (!counts.total) return null;
-    return svg("g", { class: `pbadge ${cls} ${counts.overdue ? "late" : ""}`, "data-x": x, "data-y": y },
-      svg("circle", { r: 9 }),
-      svg("text", { y: 0.5 }, counts.total));
+    return svg("g", { class: `pbadge ${counts.overdue ? "late" : ""}`, "data-x": x, "data-y": y },
+      svg("circle", { r: 9 }), svg("text", { y: 0.5 }, counts.total));
+  }
+  // Labels wrap onto two lines when that lets them be bigger (long names in small rooms).
+  function label(x, y, w, hgt, text, cls = "label") {
+    const words = text.split(" ");
+    let lines = [text];
+    if (words.length > 1) {
+      let best = null;
+      for (let i = 1; i < words.length; i++) {
+        const l = [words.slice(0, i).join(" "), words.slice(i).join(" ")];
+        if (!best || Math.max(...l.map((t) => t.length)) < Math.max(...best.map((t) => t.length))) best = l;
+      }
+      if (Math.max(...best.map((t) => t.length)) < text.length * 0.8) lines = best;
+    }
+    const n = Math.max(3, ...lines.map((t) => t.length));
+    const el = svg("text", { class: cls, "data-x": x, "data-y": y, "data-w": w, "data-h": hgt, "data-n": n, "data-lines": lines.length },
+      ...lines.map((t, i) => svg("tspan", { dy: i === 0 ? `${-(lines.length - 1) * 0.6}em` : "1.2em" }, t)));
+    return el;
   }
 
   function renderWorld() {
-    const lv = level(), st = getState(), today = getToday();
+    const lv = level(), st = getState(), today = getToday(), focus = focusRoom();
+    if (focusId && !focus) focusId = null;
+    const rooms = focus ? [focus] : lv.rooms;
     const roomEls = [], itemEls = [], labelEls = [], badgeEls = [], handleEls = [];
 
-    for (const room of lv.rooms) {
-      const [cx, cy] = centroid(room.pts);
-      const b = bounds(room.pts);
-      const own = dueCounts(st.tasks, [room.areaId], today);
-      const all = dueCounts(st.tasks, [room.areaId, ...lv.items.filter((i) => i.roomId === room.id).map((i) => i.areaId)], today);
+    for (const room of rooms) {
+      const [cx, cy] = centroid(room.pts), b = bounds(room.pts), name = areaName(room.areaId);
+      const all = dueCounts(st.tasks, [room.areaId, ...roomItems(room).map((i) => i.areaId)], today);
       roomEls.push(svg("g", {
-        class: `room ${all.total ? "has-due" : ""}`, "data-kind": "room", "data-id": room.id,
-        tabindex: 0, role: "button", "aria-label": `${areaName(room.areaId)}${all.total ? `, ${all.total} due` : ""}`,
+        class: `room ${room.outdoor ? "outdoor" : ""} ${all.total ? "has-due" : ""}`, "data-kind": "room", "data-id": room.id,
+        tabindex: 0, role: "button", "aria-label": `${name}${all.total ? `, ${all.total} due` : ""}`,
       }, svg("polygon", { points: room.pts.map((p) => p.join(",")).join(" ") })));
-      const fitW = b.maxX - b.minX, name = areaName(room.areaId);
-      labelEls.push(svg("text", { class: "label", "data-x": cx, "data-y": cy, "data-w": fitW, "data-n": name.length }, name));
-      labelEls.push(svg("text", { class: "label sub", "data-x": cx, "data-y": cy, "data-dy": 18, "data-w": fitW, "data-n": 8 }, `${polyArea(room.pts).toFixed(1)} m²`));
-      badgeEls.push(badge(b.maxX, b.minY, all, "far-only"), badge(b.maxX, b.minY, own, "near-only"));
-      if (editing) room.pts.forEach((p, i) => handleEls.push(svg("circle", {
-        class: "handle", "data-kind": "vertex", "data-id": room.id, "data-idx": i, "data-x": p[0], "data-y": p[1], r: 7,
-      })));
+      if (!focus) {
+        labelEls.push(label(cx, cy, b.maxX - b.minX, b.maxY - b.minY, name));
+        badgeEls.push(badge(b.maxX, b.minY, all));
+      }
+      if (editing) {
+        room.pts.forEach((p, i) => {
+          handleEls.push(svg("circle", { class: "handle", "data-kind": "vertex", "data-id": room.id, "data-idx": i, "data-x": p[0], "data-y": p[1], "data-r": 7 }));
+          if (focus) { // midpoints: drag one to add a corner
+            const q = room.pts[(i + 1) % room.pts.length];
+            handleEls.push(svg("circle", { class: "handle mid", "data-kind": "mid", "data-id": room.id, "data-idx": i, "data-x": (p[0] + q[0]) / 2, "data-y": (p[1] + q[1]) / 2, "data-r": 5 }));
+          }
+        });
+      }
     }
 
-    for (const it of lv.items) {
-      const f = FURNITURE[it.type] ?? FURNITURE.table;
-      const fp = footprint(it);
-      const inner = svg("g", { transform: `translate(${fp.w / 2} ${fp.h / 2}) rotate(${it.rot}) translate(${-it.w / 2} ${-it.h / 2})` },
-        svg("rect", { class: "shape", width: it.w, height: it.h, rx: 0.06 }),
-        ...f.detail.map(([x, y, w, hh]) => (w === 0 || hh === 0)
-          ? svg("line", { class: "detail", x1: x * it.w, y1: y * it.h, x2: (x + w) * it.w, y2: (y + hh) * it.h })
-          : svg("rect", { class: "detail", x: x * it.w, y: y * it.h, width: w * it.w, height: hh * it.h, rx: 0.04 })));
-      const g = svg("g", {
-        class: "item", "data-kind": "item", "data-id": it.id, tabindex: 0, role: "button", "aria-label": areaName(it.areaId),
-      }, inner);
-      g.style.transform = `translate(${it.x}px, ${it.y}px)`;
-      itemEls.push(g);
-      badgeEls.push(badge(it.x + fp.w, it.y, dueCounts(st.tasks, [it.areaId], today), "near-only"));
+    if (focus) {
+      for (const it of roomItems(focus)) {
+        const f = FURNITURE[it.type] ?? FURNITURE.table;
+        const fp = footprint(it);
+        const inner = svg("g", { transform: `translate(${fp.w / 2} ${fp.h / 2}) rotate(${it.rot}) translate(${-it.w / 2} ${-it.h / 2})` },
+          svg("rect", { class: "shape", width: it.w, height: it.h, rx: 0.06 }),
+          ...f.detail.map(([x, y, w, hh]) => (w === 0 || hh === 0)
+            ? svg("line", { class: "detail", x1: x * it.w, y1: y * it.h, x2: (x + w) * it.w, y2: (y + hh) * it.h })
+            : svg("rect", { class: "detail", x: x * it.w, y: y * it.h, width: w * it.w, height: hh * it.h, rx: 0.04 })));
+        const g = svg("g", { class: "item", "data-kind": "item", "data-id": it.id, tabindex: 0, role: "button", "aria-label": areaName(it.areaId) }, inner);
+        g.style.transform = `translate(${it.x}px, ${it.y}px)`;
+        itemEls.push(g);
+        labelEls.push(label(it.x + fp.w / 2, it.y + fp.h / 2, fp.w, fp.h, areaName(it.areaId), "label item-label"));
+        badgeEls.push(badge(it.x + fp.w, it.y, dueCounts(st.tasks, [it.areaId], today)));
+      }
     }
 
     roomsG.replaceChildren(...roomEls);
@@ -73,44 +102,54 @@ export function createPlanView({ getState, getToday, onOpen, onChange }) {
     labelsG.replaceChildren(...labelEls);
     badgesG.replaceChildren(...badgeEls.filter(Boolean));
     handlesG.replaceChildren(...handleEls);
+    root.classList.toggle("focus", !!focus);
     applyView();
   }
 
   function renderGrid() {
     if (!editing) return gridG.replaceChildren();
-    const b = planBounds(level());
+    const b = contentBounds();
     const lines = [];
-    for (let x = Math.floor(b.minX) - 2; x <= Math.ceil(b.maxX) + 2; x++) lines.push(svg("line", { x1: x, y1: b.minY - 2, x2: x, y2: b.maxY + 2 }));
-    for (let y = Math.floor(b.minY) - 2; y <= Math.ceil(b.maxY) + 2; y++) lines.push(svg("line", { x1: b.minX - 2, y1: y, x2: b.maxX + 2, y2: y }));
+    for (let x = Math.floor(b.minX) - 3; x <= Math.ceil(b.maxX) + 3; x++) lines.push(svg("line", { x1: x, y1: b.minY - 3, x2: x, y2: b.maxY + 3 }));
+    for (let y = Math.floor(b.minY) - 3; y <= Math.ceil(b.maxY) + 3; y++) lines.push(svg("line", { x1: b.minX - 3, y1: y, x2: b.maxX + 3, y2: y }));
     gridG.replaceChildren(...lines);
   }
 
-  // Cheap per-frame update: transform, constant-size text and badges, near/far class.
+  function contentBounds() {
+    const room = focusRoom();
+    if (!room) return planBounds({ rooms: level().rooms, items: [] });
+    return planBounds({ rooms: [room], items: roomItems(room) });
+  }
+
+  // Cheap per-frame update: transform, constant-size text, badges and handles.
   function applyView() {
     if (!view) return;
     const { s, tx, ty } = view;
     world.setAttribute("transform", `translate(${tx} ${ty}) scale(${s})`);
     const inv = 1 / s;
     for (const el of labelsG.children) {
-      el.setAttribute("x", el.dataset.x);
-      el.setAttribute("y", +el.dataset.y + (+el.dataset.dy || 0) * inv);
-      // Constant on-screen size, shrunk to fit narrow rooms (about 0.58em per character).
-      const px = Math.min(el.classList.contains("sub") ? 11 : 15, (el.dataset.w * s * 0.86) / (el.dataset.n * 0.58));
+      for (const t of [el, ...el.children]) t.setAttribute("x", el.dataset.x);
+      el.setAttribute("y", el.dataset.y);
+      // Constant on-screen size, shrunk to fit (about 0.58em per character); hidden when too small.
+      const max = el.classList.contains("item-label") ? 12 : 15;
+      const px = Math.min(max, (el.dataset.w * s * 0.86) / (el.dataset.n * 0.58), (el.dataset.h * s * 0.8) / (el.dataset.lines * 1.2));
       el.setAttribute("font-size", Math.max(px, 1) * inv);
       el.style.visibility = px < 8 ? "hidden" : "";
     }
     for (const el of badgesG.children) el.setAttribute("transform", `translate(${el.dataset.x} ${el.dataset.y}) scale(${inv})`);
-    for (const el of handlesG.children) { el.setAttribute("cx", el.dataset.x); el.setAttribute("cy", el.dataset.y); el.setAttribute("r", 7 * inv); }
-    root.classList.toggle("far", !isNear(view));
+    for (const el of handlesG.children) { el.setAttribute("cx", el.dataset.x); el.setAttribute("cy", el.dataset.y); el.setAttribute("r", el.dataset.r * inv); }
   }
 
   const schedule = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; applyView(); }); };
+  let renderQueued = 0;
+  const queueRender = () => { if (!renderQueued) renderQueued = requestAnimationFrame(() => { renderQueued = 0; renderWorld(); }); };
 
   function fit() {
     const r = root.getBoundingClientRect();
-    if (!r.width) return;
-    const top = 100, bottom = 68; // keep clear of the title and the toolbar
-    view = fitView(planBounds(level()), r.width, r.height - top - bottom, Math.min(32, r.width * 0.06));
+    if (!r.width) { pendingFit = true; return; }
+    pendingFit = false;
+    const top = 104, bottom = 72; // keep clear of the title and the toolbar
+    view = fitView(contentBounds(), r.width, r.height - top - bottom, Math.min(focusId ? 40 : 28, r.width * 0.08));
     view.ty += top;
     applyView();
   }
@@ -124,19 +163,18 @@ export function createPlanView({ getState, getToday, onOpen, onChange }) {
   // ---------- input ----------
   const pointers = new Map();
   let g = null; // current gesture
-
   const local = (e) => { const r = root.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
-
-  function startPinch() {
-    const [a, b] = [...pointers.values()];
-    g = { type: "pinch", v0: view, d0: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1, m0: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] };
-  }
 
   root.addEventListener("pointerdown", (e) => {
     if (!view) return;
     root.setPointerCapture(e.pointerId);
     pointers.set(e.pointerId, local(e));
-    if (pointers.size === 2) { finishDrag(false); startPinch(); return; }
+    if (pointers.size === 2) {
+      finishDrag(false);
+      const [a, b] = [...pointers.values()];
+      g = { type: "pinch", v0: view, d0: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1, m0: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] };
+      return;
+    }
     if (pointers.size > 2) return;
     const t = e.target.closest("[data-kind]");
     g = { type: "pending", p0: local(e), v0: view, kind: t?.dataset.kind, id: t?.dataset.id, idx: +t?.dataset.idx, el: t };
@@ -146,7 +184,8 @@ export function createPlanView({ getState, getToday, onOpen, onChange }) {
     if (!pointers.has(e.pointerId) || !g) return;
     const p = local(e);
     pointers.set(e.pointerId, p);
-    if (g.type === "pinch" && pointers.size === 2) {
+    if (g.type === "pinch") {
+      if (pointers.size !== 2) return;
       const [a, b] = [...pointers.values()];
       const m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
       const v = zoomAt(g.v0, Math.hypot(a[0] - b[0], a[1] - b[1]) / g.d0, g.m0[0], g.m0[1]);
@@ -157,16 +196,19 @@ export function createPlanView({ getState, getToday, onOpen, onChange }) {
     if (g.type === "pending") {
       if (Math.hypot(dx, dy) < TAP_SLOP) return;
       if (editing && g.kind === "item") beginItemDrag();
-      else if (editing && g.kind === "room") g = { ...g, type: "room", orig: structuredClone(level()) };
+      else if (editing && g.kind === "room" && !focusId) g = { ...g, type: "room", orig: structuredClone(level()) };
       else if (editing && g.kind === "vertex") g = { ...g, type: "vertex" };
-      else g.type = "pan";
+      else if (editing && g.kind === "mid") {
+        const room = level().rooms.find((r) => r.id === g.id);
+        room.pts = insertVertex(room.pts, g.idx);
+        g = { ...g, type: "vertex", idx: g.idx + 1 };
+      } else g.type = "pan";
     }
-    const wdx = dx / view.s, wdy = dy / view.s;
     if (g.type === "pan") { view = { ...g.v0, tx: g.v0.tx + dx, ty: g.v0.ty + dy }; schedule(); }
     else if (g.type === "item") {
-      g.item.x = g.ox + wdx; g.item.y = g.oy + wdy;
+      g.item.x = g.ox + dx / view.s; g.item.y = g.oy + dy / view.s;
       g.el.style.transform = `translate(${g.item.x}px, ${g.item.y}px)`;
-    } else if (g.type === "room") moveRoom(snap(wdx), snap(wdy));
+    } else if (g.type === "room") moveRoom(snap(dx / view.s), snap(dy / view.s));
     else if (g.type === "vertex") {
       const room = level().rooms.find((r) => r.id === g.id);
       const [wx, wy] = toWorld(view, p[0], p[1]);
@@ -180,50 +222,56 @@ export function createPlanView({ getState, getToday, onOpen, onChange }) {
     g = { ...g, type: "item", item, ox: item.x, oy: item.y };
     g.el.classList.add("dragging");
     g.el.parentNode.append(g.el); // lift above other furniture
+    for (const l of labelsG.children) l.style.opacity = "0";
   }
 
   function moveRoom(dx, dy) {
-    const orig = g.orig, lv = level();
-    const room = lv.rooms.find((r) => r.id === g.id), o = orig.rooms.find((r) => r.id === g.id);
+    const lv = level();
+    const room = lv.rooms.find((r) => r.id === g.id), o = g.orig.rooms.find((r) => r.id === g.id);
     room.pts = o.pts.map(([x, y]) => [snap(x + dx), snap(y + dy)]);
     for (const it of lv.items) {
       if (it.roomId !== g.id) continue;
-      const oi = orig.items.find((i) => i.id === it.id);
+      const oi = g.orig.items.find((i) => i.id === it.id);
       it.x = snap(oi.x + dx); it.y = snap(oi.y + dy);
     }
     queueRender();
   }
 
-  let renderQueued = 0;
-  const queueRender = () => { if (!renderQueued) renderQueued = requestAnimationFrame(() => { renderQueued = 0; renderWorld(); }); };
-
   function finishDrag(save = true) {
     if (!g) return;
     if (g.type === "item") {
-      const it = g.item;
-      it.x = snap(it.x); it.y = snap(it.y);
-      it.roomId = roomAt(level(), itemCentre(it))?.id ?? null;
-      g.el.classList.remove("dragging");
-      g.el.classList.add("settle");          // springy snap into place (CSS transition)
-      g.el.style.transform = `translate(${it.x}px, ${it.y}px)`;
-      const el = g.el;
-      setTimeout(() => { el.classList.remove("settle"); queueRender(); }, 450); // then move its badge
-      if (save) onChange({ rerender: false });
-    } else if ((g.type === "room" || g.type === "vertex") && save) onChange({ rerender: false });
+      const it = g.item, el = g.el;
+      it.x = snap(it.x); it.y = snap(it.y);   // stays in its room even outside the walls (built-ins)
+      el.classList.remove("dragging");
+      el.classList.add("settle");             // springy snap into place (CSS transition)
+      el.style.transform = `translate(${it.x}px, ${it.y}px)`;
+      setTimeout(() => { el.classList.remove("settle"); queueRender(); }, 450);
+      if (save) onChange();
+    } else if (g.type === "vertex") {
+      const room = level().rooms.find((r) => r.id === g.id);
+      room.pts = removeVertexIfMerged(room.pts, g.idx);
+      queueRender();
+      if (save) onChange();
+    } else if (g.type === "room" && save) onChange();
     g = null;
+  }
+
+  function tap(kind, id) {
+    const lv = level();
+    if (kind === "item") { const it = lv.items.find((i) => i.id === id); if (it) onOpen(it.areaId); }
+    else if (kind === "room") {
+      const room = lv.rooms.find((r) => r.id === id);
+      if (!room) return;
+      if (focusId || editing) onOpen(room.areaId);
+      else onEnterRoom(room.id);
+    }
   }
 
   function endPointer(e) {
     if (!pointers.has(e.pointerId)) return;
     pointers.delete(e.pointerId);
     if (g?.type === "pinch") { g = null; return; }
-    if (g?.type === "pending" && e.type === "pointerup") {
-      const target = g.kind === "item" ? level().items.find((i) => i.id === g.id)
-        : g.kind === "room" ? level().rooms.find((r) => r.id === g.id) : null;
-      g = null;
-      if (target) onOpen(target.areaId);
-      return;
-    }
+    if (g?.type === "pending" && e.type === "pointerup") { const { kind, id } = g; g = null; tap(kind, id); return; }
     finishDrag(e.type === "pointerup");
   }
   root.addEventListener("pointerup", endPointer);
@@ -239,16 +287,12 @@ export function createPlanView({ getState, getToday, onOpen, onChange }) {
 
   root.addEventListener("keydown", (e) => {
     const t = e.target.closest?.("[data-kind]");
-    if (t && (e.key === "Enter" || e.key === " ")) {
-      e.preventDefault();
-      const lv = level();
-      const target = t.dataset.kind === "item" ? lv.items.find((i) => i.id === t.dataset.id) : lv.rooms.find((r) => r.id === t.dataset.id);
-      if (target) onOpen(target.areaId);
-    } else if (e.key === "+" || e.key === "=") zoomBy(1.25);
+    if (t && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); tap(t.dataset.kind, t.dataset.id); }
+    else if (e.key === "+" || e.key === "=") zoomBy(1.25);
     else if (e.key === "-") zoomBy(0.8);
   });
 
-  new ResizeObserver(() => { if (!view) fit(); else applyView(); }).observe(root);
+  new ResizeObserver(() => { if (!view || pendingFit) fit(); else applyView(); }).observe(root);
 
   return {
     el: root,
@@ -256,7 +300,15 @@ export function createPlanView({ getState, getToday, onOpen, onChange }) {
     fit,
     zoomBy,
     get editing() { return editing; },
+    get focus() { return focusRoom(); },
     setEditing(on) { editing = on; root.classList.toggle("editing", on); renderGrid(); renderWorld(); },
+    // Open one room (or null for the whole house); the house view position is remembered.
+    setFocus(roomId) {
+      if (roomId && !focusId) houseView = view;
+      focusId = roomId;
+      renderGrid(); renderWorld();
+      if (roomId || !houseView) fit(); else { view = houseView; applyView(); }
+    },
     // World point at the centre of the screen, snapped: where new things get placed.
     centre() {
       const r = root.getBoundingClientRect();
