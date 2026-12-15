@@ -15,7 +15,7 @@ jobs:
           node-version: 22
       - run: node --test tests/*.test.mjs
 
-  # Applies supabase/schema.sql to a local, throwaway Supabase database on the runner and runs the
+  # Applies the migrations to a local, throwaway Supabase database on the runner and runs the
   # RLS tests against it. No real project, no secrets.
   rls:
     runs-on: ubuntu-latest
@@ -26,8 +26,8 @@ jobs:
           version: latest
       - name: Start local database
         run: supabase db start
-      - name: Apply schema
-        run: psql "$DB" -v ON_ERROR_STOP=1 -q -f supabase/schema.sql
+      - name: Apply migrations
+        run: for f in supabase/migrations/*.sql; do echo "$f"; psql "$DB" -v ON_ERROR_STOP=1 -q -f "$f"; done
         env:
           DB: postgresql://postgres:postgres@127.0.0.1:54322/postgres
       - name: Run RLS tests
