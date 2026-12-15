@@ -25,9 +25,10 @@ jobs:
         with:
           version: latest
       - name: Start local database
-        run: supabase db start
-      - name: Apply migrations
-        run: for f in supabase/migrations/*.sql; do echo "$f"; psql "$DB" -v ON_ERROR_STOP=1 -q -f "$f"; done
+        run: supabase db start   # also applies supabase/migrations/*.sql
+      # supabase db start applies supabase/migrations itself; check it did.
+      - name: Check migrations applied
+        run: psql "$DB" -v ON_ERROR_STOP=1 -c "select count(*) from public.plan_shapes"
         env:
           DB: postgresql://postgres:postgres@127.0.0.1:54322/postgres
       - name: Run RLS tests
