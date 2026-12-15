@@ -30,6 +30,7 @@ const ICONS = {
   fit: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
   close: "M6 6l12 12M18 6L6 18",
   rotate: "M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6",
+  back: "M15 5l-7 7 7 7",
 };
 export const icon = (name) =>
   svg("svg", { class: "ic", viewBox: "0 0 24 24", "aria-hidden": "true" }, svg("path", { d: ICONS[name] }));

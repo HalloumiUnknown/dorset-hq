@@ -4,7 +4,7 @@ import {
 } from "./logic.js";
 import { load, save, exportJSON, parseImport } from "./store.js";
 import { h, icon } from "./dom.js";
-import { FURNITURE, findOnPlan, removeArea, rotateItem, nextName, roomAt, rectPts, snap, polyArea, dueCounts } from "./plan.js";
+import { FURNITURE, findOnPlan, removeArea, rotateItem, nextName, roomAt, rectPts, snap, polyArea, dueCounts, validLayout, mergeLayout } from "./plan.js";
 import { createPlanView } from "./planview.js";
 
 let state = load();
@@ -21,7 +21,7 @@ const areaName = (id) => state.areas.find((a) => a.id === id)?.name ?? "—";
 let toastTimer;
 function toast(msg, undo) {
   const t = $("#toast");
-  t.replaceChildren(h("span", {}, msg), undo ? h("button", { onclick: () => { undo(); t.hidden = true; } }, "Undo") : null);
+  t.replaceChildren(...[h("span", {}, msg), undo ? h("button", { onclick: () => { undo(); t.hidden = true; } }, "Undo") : null].filter(Boolean));
   t.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (t.hidden = true), 5000);
@@ -257,8 +257,19 @@ function renderSettings() {
   const file = h("input", { type: "file", accept: "application/json,.json", hidden: true, onchange: async (e) => {
     const f = e.target.files[0]; if (!f) return;
     try {
-      const data = parseImport(await f.text());
-      if (confirm("Replace everything in this app with the imported data?")) { state = data; openAreaId = null; commit(); pv?.fit(); toast("Import complete"); }
+      const text = await f.text();
+      let obj = null;
+      try { obj = JSON.parse(text); } catch {}
+      if (obj?.app === "dorset-hq-layout") {
+        if (!validLayout(obj)) throw new Error("This layout file isn't valid.");
+        if (!confirm(`Replace the floor plan with this layout (${obj.rooms.length} rooms)? Your chores are kept.`)) return;
+        const r = mergeLayout(state, obj);
+        pv?.setFocus(null); commit(); pv?.fit();
+        toast(`Layout loaded: ${r.rooms} rooms`);
+      } else {
+        const data = parseImport(text);
+        if (confirm("Replace everything in this app with the imported data?")) { state = data; openAreaId = null; commit(); pv?.setFocus(null); pv?.fit(); toast("Import complete"); }
+      }
     } catch (err) { alert(err.message || "Import failed"); }
     e.target.value = "";
   } });
@@ -271,7 +282,7 @@ function renderSettings() {
           const a = h("a", { href: URL.createObjectURL(new Blob([exportJSON(state)], { type: "application/json" })), download: `dorset-hq-${todayStr()}.json` });
           document.body.append(a); a.click(); a.remove();
         } }, "Export backup"),
-        h("button", { onclick: () => file.click() }, "Import backup"), file)),
+        h("button", { onclick: () => file.click() }, "Import backup or layout"), file)),
     h("section", {}, h("h3", {}, "Reset"),
       h("button", { class: "danger", onclick: () => {
         if (confirm("Delete all data and restore the sample house?")) { localStorage.removeItem("dorsethq.v1"); state = load(); openAreaId = null; render(); pv?.fit(); }
@@ -323,7 +334,8 @@ function areaSheet(areaId) {
   return [
     sheetHead(area.name, meta),
     h("div", { class: "row" },
-      h("button", { class: "primary", onclick: () => taskForm(null, areaId) }, "+ Task"),
+      where?.room && pv?.focus?.id !== where.room.id ? h("button", { class: "primary", onclick: () => { closeSheet(); enterRoom(where.room.id); } }, "Open room") : null,
+      h("button", { class: where?.room && pv?.focus?.id !== where.room.id ? "" : "primary", onclick: () => taskForm(null, areaId) }, "+ Task"),
       h("button", { onclick: () => applyTemplateForm(area) }, "+ From template")),
     tasks.length ? h("ul", { class: "list" }, tasks.map((t) => taskRow(t, today, { showArea: false }))) : h("p", { class: "empty" }, "No tasks yet."),
     furniture.length ? h("section", {}, h("h3", {}, "In this room"), h("ul", { class: "list" }, furniture.map((it) => {
@@ -349,7 +361,7 @@ function areaSheet(areaId) {
 
 function furnitureLibrary() {
   return [
-    sheetHead("Add furniture", "It appears in the middle of the screen. Drag it into place."),
+    sheetHead("Add furniture", "It appears in the middle of the screen. Drag it into place, even outside the walls for built-ins."),
     h("div", { class: "lib" }, Object.entries(FURNITURE).map(([type, f]) =>
       h("button", { class: "lib-tile", onclick: () => addFurniture(type) }, h("span", { class: "name" }, f.label),
         h("span", { class: "meta" }, `${f.w} × ${f.h} m${f.template ? " · with tasks" : ""}`)))),
@@ -361,7 +373,7 @@ function addFurniture(type) {
   const area = { id: uid(), name: nextName(state, f.label), templateId: f.template, kind: "item" };
   state.areas.push(area);
   if (f.template) state.tasks.push(...applyTemplate(state, f.template, area.id, today, 1));
-  lv.items.push({ id: uid(), areaId: area.id, type, x: snap(cx - f.w / 2), y: snap(cy - f.h / 2), w: f.w, h: f.h, rot: 0, roomId: roomAt(lv, [cx, cy])?.id ?? null });
+  lv.items.push({ id: uid(), areaId: area.id, type, x: snap(cx - f.w / 2), y: snap(cy - f.h / 2), w: f.w, h: f.h, rot: 0, roomId: pv.focus?.id ?? roomAt(lv, [cx, cy])?.id ?? null });
   closeSheet();
   commit();
   toast(`Added ${area.name}`);
@@ -378,31 +390,42 @@ function addRoom() {
 
 // ---------- home: the floor plan ----------
 let pv = null, homeEl = null, homeBar = null, homeTools = null;
+function enterRoom(roomId) { pv.setEditing(false); pv.setFocus(roomId); render(); }
+function leaveRoom() { pv.setEditing(false); pv.setFocus(null); render(); }
+
 function renderHome() {
   if (!pv) {
     pv = createPlanView({
       getState: () => state, getToday: todayStr,
       onOpen: (id) => openSheet(() => areaSheet(id)),
+      onEnterRoom: enterRoom,
       onChange: () => save(state),
     });
     homeBar = h("header", { class: "plan-top" });
     homeTools = h("div", { class: "plan-tools" });
     homeEl = h("div", { class: "plan-wrap" }, pv.el, homeBar, homeTools);
   }
-  const today = todayStr();
-  const c = dueCounts(state.tasks, state.areas.map((a) => a.id), today);
-  const summary = c.total ? [c.overdue ? `${c.overdue} overdue` : null, c.today ? `${c.today} due today` : null].filter(Boolean).join(" · ") : "All caught up";
-  homeBar.replaceChildren(
-    h("div", {}, h("h1", {}, "Dorset HQ"), h("button", { class: `summary ${c.overdue ? "late" : ""}`, onclick: () => { tab = "due"; render(); } }, summary)),
-    h("button", { class: `pill ${pv.editing ? "primary" : ""}`, "aria-pressed": String(pv.editing), onclick: () => { pv.setEditing(!pv.editing); render(); } }, pv.editing ? "Done" : "Edit"),
-  );
-  homeTools.replaceChildren(...[
-    pv.editing ? h("button", { class: "pill", onclick: addRoom }, icon("plus"), " Room") : null,
-    pv.editing ? h("button", { class: "pill", onclick: () => openSheet(furnitureLibrary) }, icon("plus"), " Furniture") : null,
-    h("span", { class: "spacer" }),
-    h("button", { class: "pill icon-btn", "aria-label": "Fit house to screen", onclick: () => pv.fit() }, icon("fit")),
-  ].filter(Boolean));
   pv.refresh();
+  const today = todayStr(), room = pv.focus, lv = state.plan.levels[0];
+  const ids = room ? [room.areaId, ...lv.items.filter((i) => i.roomId === room.id).map((i) => i.areaId)] : state.areas.map((a) => a.id);
+  const c = dueCounts(state.tasks, ids, today);
+  const summary = c.total ? [c.overdue ? `${c.overdue} overdue` : null, c.today ? `${c.today} due today` : null].filter(Boolean).join(" · ") : "All caught up";
+  const editBtn = h("button", { class: `pill ${pv.editing ? "primary" : ""}`, "aria-pressed": String(pv.editing), onclick: () => { pv.setEditing(!pv.editing); render(); } }, pv.editing ? "Done" : "Edit");
+  homeBar.replaceChildren(...[
+    room ? h("button", { class: "pill icon-btn back", "aria-label": "Back to the house", onclick: leaveRoom }, icon("back")) : null,
+    h("div", {},
+      h("h1", {}, room ? areaName(room.areaId) : "Dorset HQ"),
+      h("button", { class: `summary ${c.overdue ? "late" : ""}`, onclick: () => room ? openSheet(() => areaSheet(room.areaId)) : (tab = "due", render()) },
+        room ? `${polyArea(room.pts).toFixed(1)} m² · ${summary}` : summary)),
+    editBtn,
+  ].filter(Boolean));
+  homeTools.replaceChildren(...[
+    room && !pv.editing ? h("button", { class: "pill", onclick: () => openSheet(() => areaSheet(room.areaId)) }, "Chores") : null,
+    room && pv.editing ? h("button", { class: "pill", onclick: () => openSheet(furnitureLibrary) }, icon("plus"), " Furniture") : null,
+    !room && pv.editing ? h("button", { class: "pill", onclick: addRoom }, icon("plus"), " Room") : null,
+    pv.editing ? h("span", { class: "tool-hint" }, room ? "Drag corners to move walls. Drag a dot to add a corner." : "Drag rooms and corners. Tap a room to rename.") : h("span", { class: "spacer" }),
+    h("button", { class: "pill icon-btn", "aria-label": "Fit to screen", onclick: () => pv.fit() }, icon("fit")),
+  ].filter(Boolean));
   return homeEl;
 }
 

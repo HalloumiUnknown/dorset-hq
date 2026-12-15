@@ -123,17 +123,21 @@ svg.plan:active { cursor: grabbing; }
 .item.dragging .shape { stroke: var(--accent); }
 .item.settle { transition: transform .45s var(--spring); }
 .label { fill: var(--text); font-weight: 600; letter-spacing: -.01em; text-anchor: middle; dominant-baseline: middle; pointer-events: none; }
-.label.sub { fill: var(--muted); font-weight: 400; transition: opacity .3s var(--ease); }
 .pbadge circle { fill: var(--accent); }
 .pbadge.late circle { fill: var(--danger); }
 .pbadge text { fill: #fff; font-size: 11px; font-weight: 700; text-anchor: middle; dominant-baseline: middle; }
 .pbadge { pointer-events: none; transition: opacity .3s var(--ease); }
 .handle { fill: var(--card); stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; cursor: grab; }
 
-/* semantic zoom: far away shows rooms and names only */
-.plan.far .item, .plan.far .near-only, .plan.far .label.sub { opacity: 0; pointer-events: none; }
-.plan:not(.far) .far-only { opacity: 0; }
-.plan.far.editing .item { opacity: 1; pointer-events: auto; }
+.room.outdoor polygon { fill: transparent; stroke-dasharray: 5 4; }
+.room.outdoor:hover polygon { fill: var(--room-hi); }
+.focus .room polygon { stroke-width: 2.5; stroke: var(--text); fill: var(--room); }
+.focus .room:hover polygon { fill: var(--room-hi); stroke: var(--text); }
+.focus .room.outdoor polygon { stroke-width: 1.5; }
+.item-label { fill: var(--muted); font-weight: 500; }
+.handle.mid { fill: var(--accent); stroke: var(--card); opacity: .75; }
+.plan-top .back { flex: none; margin-top: 2px; }
+.tool-hint { flex: 1; align-self: center; font-size: .78rem; color: var(--muted); line-height: 1.3; padding: 0 4px; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after, dialog.sheet { transition-duration: 0s !important; animation-duration: 0s !important; }

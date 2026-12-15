@@ -78,6 +78,22 @@ export function rotateItem(it) {
   return { ...it, rot, x: snap(cx - f.w / 2), y: snap(cy - f.h / 2) };
 }
 
+// Add a corner in the middle of edge i (between corner i and i+1).
+export function insertVertex(pts, i) {
+  const p = pts[i], q = pts[(i + 1) % pts.length];
+  return [...pts.slice(0, i + 1), [snap((p[0] + q[0]) / 2), snap((p[1] + q[1]) / 2)], ...pts.slice(i + 1)];
+}
+
+// Dropping a corner onto a neighbouring corner removes it (a room keeps at least 3 corners).
+export function removeVertexIfMerged(pts, i, tol = 0.2) {
+  const n = pts.length;
+  if (n <= 3) return pts;
+  for (const j of [(i + n - 1) % n, (i + 1) % n]) {
+    if (Math.hypot(pts[i][0] - pts[j][0], pts[i][1] - pts[j][1]) <= tol) return pts.filter((_, k) => k !== i);
+  }
+  return pts;
+}
+
 // ---------- view (screen = world * s + t) ----------
 export const clampScale = (s) => Math.min(MAX_SCALE, Math.max(MIN_SCALE, s));
 export const toWorld = (v, px, py) => [(px - v.tx) / v.s, (py - v.ty) / v.s];
@@ -115,7 +131,8 @@ export function validPlan(plan) {
   const str = (v) => typeof v === "string" && v.length > 0 && v.length < 100;
   return !!plan && Array.isArray(plan.levels) && plan.levels.length > 0 && plan.levels.every((lv) =>
     str(lv.id) && Array.isArray(lv.rooms) && Array.isArray(lv.items) &&
-    lv.rooms.every((r) => str(r.id) && str(r.areaId) && Array.isArray(r.pts) && r.pts.length >= 3 && r.pts.length <= 64 &&
+    lv.rooms.every((r) => str(r.id) && str(r.areaId) && (r.outdoor === undefined || typeof r.outdoor === "boolean") &&
+      Array.isArray(r.pts) && r.pts.length >= 3 && r.pts.length <= 64 &&
       r.pts.every((p) => Array.isArray(p) && p.length === 2 && num(p[0]) && num(p[1]))) &&
     lv.items.every((i) => str(i.id) && str(i.areaId) && i.type in FURNITURE && [i.x, i.y].every(num) &&
       [i.w, i.h].every((v) => num(v) && v > 0) && [0, 90, 180, 270].includes(i.rot) && (i.roomId === null || str(i.roomId))));
@@ -193,4 +210,52 @@ export function nextName(state, label) {
   const used = new Set(state.areas.map((a) => a.name));
   if (!used.has(label)) return label;
   for (let n = 2; ; n++) if (!used.has(`${label} ${n}`)) return `${label} ${n}`;
+}
+
+// ---------- layout files ----------
+// A layout file holds only room shapes: { app: "dorset-hq-layout", rooms: [{ name, pts, outdoor?, from? }] }.
+// It is kept outside the repo (real layouts are private) and imported in Settings.
+export function validLayout(x) {
+  const pt = (p) => Array.isArray(p) && p.length === 2 && p.every((n) => Number.isFinite(n) && Math.abs(n) < 1e4);
+  const name = (v) => typeof v === "string" && v.length >= 1 && v.length <= 80;
+  return x?.app === "dorset-hq-layout" && Array.isArray(x.rooms) && x.rooms.length >= 1 && x.rooms.length <= 100 &&
+    x.rooms.every((r) => name(r.name) && Array.isArray(r.pts) && r.pts.length >= 3 && r.pts.length <= 64 && r.pts.every(pt) &&
+      (r.outdoor === undefined || typeof r.outdoor === "boolean") && (r.from === undefined || name(r.from)));
+}
+
+// Replace the rooms with a layout, keeping every task. A room reuses the existing room area with the
+// same name (or the one named in `from`, which is renamed), so its tasks and furniture come along;
+// furniture keeps its place relative to the room's corner. Old rooms that aren't in the layout are
+// dropped if they have no tasks, otherwise kept as areas that aren't on the plan.
+export function mergeLayout(state, layout) {
+  ensurePlan(state);
+  const lv = state.plan.levels[0];
+  const oldRooms = lv.rooms, used = new Set();
+  const findRoomArea = (n) => state.areas.find((a) => a.kind === "room" && a.name === n && !used.has(a.id));
+  const rooms = layout.rooms.map((r) => {
+    let area = findRoomArea(r.name) ?? (r.from ? findRoomArea(r.from) : null);
+    if (area) area.name = r.name;
+    else { area = { id: uid(), name: r.name, templateId: null, kind: "room" }; state.areas.push(area); }
+    used.add(area.id);
+    const old = oldRooms.find((o) => o.areaId === area.id);
+    return { id: old?.id ?? uid(), areaId: area.id, pts: r.pts.map(([x, y]) => [r2(x), r2(y)]), ...(r.outdoor ? { outdoor: true } : {}) };
+  });
+  for (const o of oldRooms) {
+    if (used.has(o.areaId)) continue;
+    if (state.tasks.some((t) => t.areaId === o.areaId)) { const a = state.areas.find((x) => x.id === o.areaId); if (a) delete a.kind; }
+    else state.areas = state.areas.filter((a) => a.id !== o.areaId);
+  }
+  let moved = 0;
+  for (const it of lv.items) {
+    const old = oldRooms.find((o) => o.id === it.roomId);
+    const dest = rooms.find((r) => r.id === it.roomId) ?? rooms[0];
+    if (dest.id !== it.roomId) moved++;
+    if (old) {
+      const ob = bounds(old.pts), nb = bounds(dest.pts);
+      it.x = r2(it.x - ob.minX + nb.minX); it.y = r2(it.y - ob.minY + nb.minY);
+    }
+    it.roomId = dest.id;
+  }
+  lv.rooms = rooms;
+  return { rooms: rooms.length, moved };
 }
