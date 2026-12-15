@@ -9,8 +9,32 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - run: node --test tests/*.test.mjs
+
+  # Applies supabase/schema.sql to a local, throwaway Supabase database on the runner and runs the
+  # RLS tests against it. No real project, no secrets.
+  rls:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
+        with:
+          version: latest
+      - name: Start local database
+        run: supabase db start
+      - name: Apply schema
+        run: psql "$DB" -v ON_ERROR_STOP=1 -q -f supabase/schema.sql
+        env:
+          DB: postgresql://postgres:postgres@127.0.0.1:54322/postgres
+      - name: Run RLS tests
+        # The script always ends by raising an error (so it rolls back); pass/fail is in the message.
+        run: |
+          psql "$DB" -v ON_ERROR_STOP=1 -q -f supabase/tests/rls.test.sql > out.txt 2>&1 || true
+          cat out.txt
+          grep -q "RLS TESTS PASSED" out.txt
+        env:
+          DB: postgresql://postgres:postgres@127.0.0.1:54322/postgres

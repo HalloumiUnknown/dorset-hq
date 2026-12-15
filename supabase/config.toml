@@ -1,0 +1,6 @@
+# Local Supabase settings, used only by CI to start a throwaway database for the RLS tests.
+project_id = "dorset-hq"
+
+[db]
+port = 54322
+major_version = 15

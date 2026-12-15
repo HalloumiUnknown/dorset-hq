@@ -16,6 +16,13 @@ Open http://localhost:8080. Service workers need `localhost` or HTTPS.
 ```
 node --test tests/*.test.mjs
 ```
+This includes static checks on `supabase/schema.sql` (RLS on every table, nothing granted to anon, etc.).
+
+### Supabase RLS tests
+The real policy tests act as different users (logged out, non-member, member, admin, owner, new invitee) and need a database:
+1. Create a **throwaway** Supabase project (never your real one).
+2. SQL editor: run `supabase/schema.sql`, then run `supabase/tests/rls.test.sql`.
+3. The test script always ends with an error so everything rolls back. `RLS TESTS PASSED: N of N` means all good; otherwise it lists each failing test.
 
 ## Deploy on GitHub Pages (free)
 1. Create a GitHub repo (it will be public on the free plan, which is fine: it holds no personal data).
