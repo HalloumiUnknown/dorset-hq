@@ -3,7 +3,7 @@
 Private home, cleaning and (soon) meal organiser. Installable PWA, works offline.
 
 **Now:** a floor plan home screen (pan, pinch-zoom, drag furniture, reshape rooms; zoom in to see furniture and due tasks), recurring tasks per room or piece of furniture (due date counts from "last done"), templates, due views, backup/restore. Data is stored on the device (`localStorage`). The repo only contains a generic sample house; your real layout stays on your device (and later in the private database).
-**Next:** Supabase login + sync + household sharing (schema drafted in `supabase/schema.sql`), then recipes, meal plan, shopping list, pantry and forecast.
+**Next:** Supabase logins and sync (database in `supabase/migrations/`: shared and private rooms, a view-only house login per registered phone, invites with admin approval), then recipes, meal plan, shopping list, pantry and forecast.
 
 ## Run locally
 ```
@@ -16,13 +16,13 @@ Open http://localhost:8080. Service workers need `localhost` or HTTPS.
 ```
 node --test tests/*.test.mjs
 ```
-This includes static checks on `supabase/schema.sql` (RLS on every table, nothing granted to anon, etc.).
+This includes static checks on the migrations (RLS on every table, nothing granted to anon, etc.).
 
 ### Supabase RLS tests
-The real policy tests act as different users (logged out, non-member, member, admin, owner, new invitee) and need a database:
-1. Create a **throwaway** Supabase project (never your real one).
-2. SQL editor: run `supabase/schema.sql`, then run `supabase/tests/rls.test.sql`.
-3. The test script always ends with an error so everything rolls back. `RLS TESTS PASSED: N of N` means all good; otherwise it lists each failing test.
+CI (`.github/workflows/test.yml`) applies `supabase/migrations/*.sql` to a throwaway local Supabase database and runs `supabase/tests/rls.test.sql`, which acts as different users (logged out, outsider, pending, member, admin, owner, new invitee, and the house login on registered / revoked / new phones). The script always ends with an error so everything rolls back; `RLS TESTS PASSED: N of N` means all good.
+
+### Database deploys
+Merging a new migration to `main` runs `.github/workflows/deploy-db.yml`, which applies it to the real project. Its secrets live only in the GitHub `production` environment, restricted to `main`.
 
 ## Deploy on GitHub Pages (free)
 1. Create a GitHub repo (it will be public on the free plan, which is fine: it holds no personal data).

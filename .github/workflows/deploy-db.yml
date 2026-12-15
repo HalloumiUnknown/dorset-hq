@@ -1,0 +1,31 @@
+name: Deploy database
+# Applies new migrations in supabase/migrations to the real Supabase project.
+# Runs only for main (the "production" environment is restricted to main, and only it holds the
+# secrets), so only code that passed the tests and was merged can change the database.
+on:
+  push:
+    branches: [main]
+    paths: ["supabase/migrations/**"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: deploy-db
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+      PROJECT_REF: dimlmblcevpfrmvcgjrb   # public: it is part of the project URL
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
+        with:
+          version: latest
+      - name: Link project
+        run: supabase link --project-ref "$PROJECT_REF"
+      - name: Apply new migrations
+        run: supabase db push --yes
