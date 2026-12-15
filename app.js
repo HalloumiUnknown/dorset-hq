@@ -3,7 +3,8 @@ import {
   makeTask, applyTemplate, markDone,
 } from "./logic.js";
 import { load, save, exportJSON, parseImport } from "./store.js";
-import { h, icon } from "./dom.js";
+import { h, svg, icon } from "./dom.js";
+import { ART } from "./furniture-art.js";
 import { FURNITURE, findOnPlan, removeArea, rotateItem, nextName, roomAt, rectPts, snap, polyArea, dueCounts, validLayout, mergeLayout } from "./plan.js";
 import { createPlanView } from "./planview.js";
 
@@ -265,7 +266,7 @@ function renderSettings() {
         if (!confirm(`Replace the floor plan with this layout (${obj.rooms.length} rooms)? Your chores are kept.`)) return;
         const r = mergeLayout(state, obj);
         pv?.setFocus(null); commit(); pv?.fit();
-        toast(`Layout loaded: ${r.rooms} rooms`);
+        toast(`Layout loaded: ${r.rooms} areas${r.added ? `, ${r.added} new items` : ""}`);
       } else {
         const data = parseImport(text);
         if (confirm("Replace everything in this app with the imported data?")) { state = data; openAreaId = null; commit(); pv?.setFocus(null); pv?.fit(); toast("Import complete"); }
@@ -359,12 +360,20 @@ function areaSheet(areaId) {
   ];
 }
 
+// Small drawing of a furniture type, scaled to fit a square box (px).
+function artThumb(type, box = 44) {
+  const f = FURNITURE[type], sc = (box - 8) / Math.max(f.w, f.h, 0.5);
+  return svg("svg", { class: "thumb", width: box, height: box, viewBox: `0 0 ${box} ${box}`, "aria-hidden": "true" },
+    svg("g", { transform: `translate(${(box - f.w * sc) / 2} ${(box - f.h * sc) / 2}) scale(${sc})` }, ...ART[type](f.w, f.h).map(([t, a]) => svg(t, a))));
+}
+
 function furnitureLibrary() {
+  const groups = [...new Set(Object.values(FURNITURE).map((f) => f.group))];
   return [
     sheetHead("Add furniture", "It appears in the middle of the screen. Drag it into place, even outside the walls for built-ins."),
-    h("div", { class: "lib" }, Object.entries(FURNITURE).map(([type, f]) =>
-      h("button", { class: "lib-tile", onclick: () => addFurniture(type) }, h("span", { class: "name" }, f.label),
-        h("span", { class: "meta" }, `${f.w} × ${f.h} m${f.template ? " · with tasks" : ""}`)))),
+    ...groups.map((g) => h("section", {}, h("h3", {}, g), h("div", { class: "lib" }, Object.entries(FURNITURE).filter(([, f]) => f.group === g).map(([type, f]) =>
+      h("button", { class: "lib-tile", onclick: () => addFurniture(type) }, artThumb(type),
+        h("span", {}, h("span", { class: "name" }, f.label), h("span", { class: "meta" }, `${f.w} × ${f.h} m${f.template ? " · with tasks" : ""}`))))))),
   ];
 }
 
@@ -409,14 +418,21 @@ function renderHome() {
   const today = todayStr(), room = pv.focus, lv = state.plan.levels[0];
   const ids = room ? [room.areaId, ...lv.items.filter((i) => i.roomId === room.id).map((i) => i.areaId)] : state.areas.map((a) => a.id);
   const c = dueCounts(state.tasks, ids, today);
-  const summary = c.total ? [c.overdue ? `${c.overdue} overdue` : null, c.today ? `${c.today} due today` : null].filter(Boolean).join(" · ") : "All caught up";
+  const chips = h("div", { class: "chips" }, ...[
+    c.today ? h("button", { class: "chip accent", onclick: () => { tab = "due"; render(); } }, h("i", { class: "dot" }), `${c.today} due today`) : null,
+    c.overdue ? h("button", { class: "chip late", onclick: () => { tab = "due"; render(); } }, `${c.overdue} overdue`) : null,
+    !c.total ? h("span", { class: "chip" }, "All caught up") : null,
+    room ? h("button", { class: "chip", onclick: () => openSheet(() => areaSheet(room.areaId)) }, `${polyArea(room.pts).toFixed(1)} m²`) : null,
+  ].filter(Boolean));
+  const hour = new Date().getHours(), greeting = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+  const dateLine = new Date().toLocaleDateString("en-AU", { weekday: "long", day: "numeric", month: "long" });
   const editBtn = h("button", { class: `pill ${pv.editing ? "primary" : ""}`, "aria-pressed": String(pv.editing), onclick: () => { pv.setEditing(!pv.editing); render(); } }, pv.editing ? "Done" : "Edit");
   homeBar.replaceChildren(...[
     room ? h("button", { class: "pill icon-btn back", "aria-label": "Back to the house", onclick: leaveRoom }, icon("back")) : null,
     h("div", {},
-      h("h1", {}, room ? areaName(room.areaId) : "Dorset HQ"),
-      h("button", { class: `summary ${c.overdue ? "late" : ""}`, onclick: () => room ? openSheet(() => areaSheet(room.areaId)) : (tab = "due", render()) },
-        room ? `${polyArea(room.pts).toFixed(1)} m² · ${summary}` : summary)),
+      room ? null : h("p", { class: "eyebrow" }, dateLine),
+      h("h1", {}, room ? areaName(room.areaId) : greeting),
+      chips),
     editBtn,
   ].filter(Boolean));
   homeTools.replaceChildren(...[
@@ -424,7 +440,7 @@ function renderHome() {
     room && pv.editing ? h("button", { class: "pill", onclick: () => openSheet(furnitureLibrary) }, icon("plus"), " Furniture") : null,
     !room && pv.editing ? h("button", { class: "pill", onclick: addRoom }, icon("plus"), " Room") : null,
     pv.editing ? h("span", { class: "tool-hint" }, room ? "Drag corners to move walls. Drag a dot to add a corner." : "Drag rooms and corners. Tap a room to rename.") : h("span", { class: "spacer" }),
-    h("button", { class: "pill icon-btn", "aria-label": "Fit to screen", onclick: () => pv.fit() }, icon("fit")),
+    h("button", { class: "pill icon-btn", "aria-label": room ? "Fit the room" : "Show the whole property", onclick: () => room ? pv.fit() : pv.fitWhole() }, icon("fit")),
   ].filter(Boolean));
   return homeEl;
 }
@@ -439,7 +455,8 @@ function render() {
 
 document.querySelectorAll("nav button").forEach((b) => {
   b.prepend(icon(b.dataset.tab));
-  b.addEventListener("click", () => { tab = b.dataset.tab; openAreaId = null; render(); });
+  b.lastChild.replaceWith(h("span", {}, b.lastChild.textContent));
+  b.addEventListener("click", () => { if (sheetContent) closeSheet(); tab = b.dataset.tab; openAreaId = null; render(); });
 });
 $("#dlg").addEventListener("click", (e) => { if (e.target.id === "dlg") e.target.close(); });
 document.addEventListener("visibilitychange", () => { if (!document.hidden) render(); }); // refresh "today" after midnight
