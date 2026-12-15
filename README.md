@@ -2,7 +2,7 @@
 
 Private home, cleaning and (soon) meal organiser. Installable PWA, works offline.
 
-**Phase 1 (this version):** areas, recurring tasks (due date counts from "last done"), templates, due views, backup/restore. Data is stored on the device (`localStorage`).
+**Now:** a floor plan home screen (pan, pinch-zoom, drag furniture, reshape rooms; zoom in to see furniture and due tasks), recurring tasks per room or piece of furniture (due date counts from "last done"), templates, due views, backup/restore. Data is stored on the device (`localStorage`). The repo only contains a generic sample house; your real layout stays on your device (and later in the private database).
 **Next:** Supabase login + sync + household sharing (schema drafted in `supabase/schema.sql`), then recipes, meal plan, shopping list, pantry and forecast.
 
 ## Run locally

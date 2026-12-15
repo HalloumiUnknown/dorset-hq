@@ -1,6 +1,7 @@
 // Local-first storage. All persistence goes through this module so a Supabase
 // backend can replace it later without touching the UI.
 import { seedState } from "./logic.js";
+import { ensurePlan, validPlan } from "./plan.js";
 
 const KEY = "dorsethq.v1";
 const OLD_KEY = "homebase.v1"; // pre-rename key, migrated on first load
@@ -12,6 +13,7 @@ export function load() {
       const s = JSON.parse(raw);
       if (s && Array.isArray(s.areas) && Array.isArray(s.tasks) && Array.isArray(s.templates)) {
         s.log ||= [];
+        if (ensurePlan(s)) save(s);
         return s;
       }
     }
@@ -19,6 +21,7 @@ export function load() {
     console.warn("load failed", e);
   }
   const s = seedState();
+  ensurePlan(s);
   save(s);
   return s;
 }
@@ -46,5 +49,7 @@ export function parseImport(text) {
   if (!ok) throw new Error("This file doesn't look like a Dorset HQ export.");
   d.log ||= [];
   d.version = 1;
+  if (!validPlan(d.plan)) delete d.plan;
+  ensurePlan(d);
   return d;
 }
