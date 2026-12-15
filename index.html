@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="theme-color" content="#1f6f5c">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Dorset HQ">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+  <title>Dorset HQ</title>
+</head>
+<body>
+  <main id="view" aria-live="polite"></main>
+  <div id="toast" role="status" hidden></div>
+  <dialog id="dlg"></dialog>
+  <nav aria-label="Main">
+    <button data-tab="due"><span>✅</span>Due</button>
+    <button data-tab="areas"><span>🏠</span>Areas</button>
+    <button data-tab="templates"><span>📋</span>Templates</button>
+    <button data-tab="settings"><span>⚙️</span>Settings</button>
+  </nav>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
