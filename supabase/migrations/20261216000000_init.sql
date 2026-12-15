@@ -239,6 +239,15 @@ language sql stable security definer set search_path = '' as $$
                    and (r.access = 'house' or public.in_room(r.id)));
 $$;
 
+-- May the caller let someone into private room aid? Someone already inside may; an admin may fill
+-- a room nobody is in yet. (SECURITY DEFINER: the admin can't see the private room itself.)
+create or replace function public.can_add_to_room(aid uuid, hid uuid) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.areas a where a.id = aid and a.household_id = hid and a.kind = 'room')
+     and (public.in_room(aid)
+          or (public.is_admin(hid) and not exists (select 1 from public.area_members m where m.area_id = aid)));
+$$;
+
 -- ---------- actions (the only way to change roles, statuses, access and devices) ----------
 
 -- Create a household and make the caller its owner, atomically.
@@ -402,7 +411,7 @@ alter default privileges in schema public revoke all on functions from public, a
 grant execute on function
   public.is_member(uuid), public.is_admin(uuid), public.is_owner(uuid), public.is_member_user(uuid, uuid),
   public.is_viewer(uuid), public.can_view_house(uuid), public.in_room(uuid),   -- room_of: internal only
-  public.can_see_area(uuid), public.can_edit_area(uuid),
+  public.can_see_area(uuid), public.can_edit_area(uuid), public.can_add_to_room(uuid, uuid),
   public.create_household(text), public.join_household(text), public.approve_member(uuid, uuid),
   public.set_member_role(uuid, uuid, text), public.set_house_account(uuid, text),
   public.register_house_device(text), public.revoke_house_device(uuid), public.revoke_all_house_devices(uuid),
@@ -520,12 +529,7 @@ create policy areas_delete on public.areas for delete to authenticated
 create policy am_select on public.area_members for select to authenticated
   using (user_id = auth.uid() or public.is_admin(household_id) or (public.is_member(household_id) and public.in_room(area_id)));
 create policy am_insert on public.area_members for insert to authenticated
-  with check (public.is_member_user(household_id, user_id)
-              and exists (select 1 from public.areas a where a.id = area_members.area_id and a.kind = 'room'
-                            and a.household_id = area_members.household_id)
-              and (public.in_room(area_id)
-                   or (public.is_admin(household_id)
-                       and not exists (select 1 from public.area_members m where m.area_id = area_members.area_id))));
+  with check (public.is_member_user(household_id, user_id) and public.can_add_to_room(area_id, household_id));
 create policy am_delete on public.area_members for delete to authenticated using (user_id = auth.uid());
 
 -- plan outlines: the whole house sees them; admins change them.
