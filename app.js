@@ -5,7 +5,7 @@ import {
 import { load, save, exportJSON, parseImport } from "./store.js";
 import { h, svg, icon } from "./dom.js";
 import { ART } from "./furniture-art.js";
-import { FURNITURE, findOnPlan, removeArea, rotateItem, nextName, roomAt, rectPts, snap, polyArea, dueCounts, validLayout, mergeLayout } from "./plan.js";
+import { FURNITURE, floorTone, findOnPlan, removeArea, rotateItem, nextName, roomAt, rectPts, snap, polyArea, dueCounts, validLayout, mergeLayout } from "./plan.js";
 import { createPlanView } from "./planview.js";
 
 let state = load();
@@ -95,6 +95,25 @@ function taskForm(task, defaultAreaId) {
   });
 }
 
+// Ticking a task off asks first: the card shows as ticked and a bar at the bottom offers Cancel / Done.
+let pendingDone = null;
+function askDone(task, li) {
+  const bar = $("#confirm");
+  pendingDone?.li.classList.remove("pending");
+  pendingDone = { task, li };
+  li.classList.add("pending");
+  const close = () => { bar.classList.remove("show"); setTimeout(() => { if (!pendingDone) bar.hidden = true; }, 250); };
+  const cancel = () => { li.classList.remove("pending"); pendingDone = null; close(); };
+  bar.replaceChildren(
+    h("p", {}, "Tick off ", h("b", {}, task.name), "?"),
+    h("div", { class: "actions" },
+      h("button", { onclick: cancel }, "Cancel"),
+      h("button", { class: "primary", onclick: () => { pendingDone = null; close(); completeTask(task); } }, "Done")));
+  bar.hidden = false;
+  requestAnimationFrame(() => bar.classList.add("show"));
+  bar.querySelector(".primary").focus();
+}
+
 function completeTask(task) {
   const prev = task.lastDone;
   const today = todayStr();
@@ -144,15 +163,26 @@ function applyTemplateForm(area) {
 }
 
 // ---------- views ----------
-function taskRow(t, today, { showArea = true } = {}) {
+// Picture for a task: the furniture it belongs to, or a tile in its room's floor colour.
+function taskTile(t) {
+  const where = findOnPlan(state, t.areaId);
+  if (where?.item && Object.hasOwn(ART, where.item.type)) return h("span", { class: "tile" }, artThumb(where.item.type, 36));
+  const room = where?.room;
+  return h("span", { class: `tile tone-${room ? floorTone(room, areaName(t.areaId)) : "hall"}` }, icon("home"));
+}
+
+function taskRow(t, today, { showArea = true, tile = false } = {}) {
   const b = bucket(t, today);
-  return h("li", { class: `task ${b}` },
-    h("button", { class: "check", "aria-label": `Mark ${t.name} done`, onclick: () => completeTask(t) }, "✓"),
+  const li = h("li", { class: `task ${b}` });
+  li.append(
+    h("button", { class: "check", "aria-label": `Tick off ${t.name}`, onclick: () => askDone(t, li) }),
     h("button", { class: "body", onclick: () => taskForm(t) },
       h("span", { class: "name" }, t.name),
       h("span", { class: "meta" }, [showArea ? areaName(t.areaId) : null, freqLabel(t), dueLabel(t, today)].filter(Boolean).join(" · ")),
     ),
+    tile ? taskTile(t) : null,
   );
+  return li;
 }
 
 function section(title, tasks, today, opts) {
@@ -397,8 +427,8 @@ function addRoom() {
   toast(`Added ${area.name}. Drag its corners to reshape it.`);
 }
 
-// ---------- home: the floor plan ----------
-let pv = null, homeEl = null, homeBar = null, homeTools = null;
+// ---------- home: header, the floor plan, and what's due ----------
+let pv = null, homeEl = null, homeHead = null, planHead = null, homeTools = null, duePeek = null;
 function enterRoom(roomId) { pv.setEditing(false); pv.setFocus(roomId); render(); }
 function leaveRoom() { pv.setEditing(false); pv.setFocus(null); render(); }
 
@@ -410,38 +440,63 @@ function renderHome() {
       onEnterRoom: enterRoom,
       onChange: () => save(state),
     });
-    homeBar = h("header", { class: "plan-top" });
+    homeHead = h("header", { class: "home-head" });
+    planHead = h("div", { class: "plan-head" });
     homeTools = h("div", { class: "plan-tools" });
-    homeEl = h("div", { class: "plan-wrap" }, pv.el, homeBar, homeTools);
+    duePeek = h("section", { class: "due-peek" });
+    homeEl = h("div", { class: "home-page" }, homeHead, planHead, h("div", { class: "plan-wrap" }, pv.el, homeTools), duePeek);
   }
   pv.refresh();
   const today = todayStr(), room = pv.focus, lv = state.plan.levels[0];
   const ids = room ? [room.areaId, ...lv.items.filter((i) => i.roomId === room.id).map((i) => i.areaId)] : state.areas.map((a) => a.id);
   const c = dueCounts(state.tasks, ids, today);
+  const toDue = () => { tab = "due"; render(); };
   const chips = h("div", { class: "chips" }, ...[
-    c.today ? h("button", { class: "chip accent", onclick: () => { tab = "due"; render(); } }, h("i", { class: "dot" }), `${c.today} due today`) : null,
-    c.overdue ? h("button", { class: "chip late", onclick: () => { tab = "due"; render(); } }, `${c.overdue} overdue`) : null,
+    c.today ? h("button", { class: "chip accent", onclick: toDue }, h("i", { class: "dot" }), `${c.today} due today`) : null,
+    c.overdue ? h("button", { class: "chip late", onclick: toDue }, `${c.overdue} overdue`) : null,
     !c.total ? h("span", { class: "chip" }, "All caught up") : null,
     room ? h("button", { class: "chip", onclick: () => openSheet(() => areaSheet(room.areaId)) }, `${polyArea(room.pts).toFixed(1)} m²`) : null,
   ].filter(Boolean));
-  const hour = new Date().getHours(), greeting = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
-  const dateLine = new Date().toLocaleDateString("en-AU", { weekday: "long", day: "numeric", month: "long" });
-  const editBtn = h("button", { class: `pill ${pv.editing ? "primary" : ""}`, "aria-pressed": String(pv.editing), onclick: () => { pv.setEditing(!pv.editing); render(); } }, pv.editing ? "Done" : "Edit");
-  homeBar.replaceChildren(...[
-    room ? h("button", { class: "pill icon-btn back", "aria-label": "Back to the house", onclick: leaveRoom }, icon("back")) : null,
-    h("div", {},
-      room ? null : h("p", { class: "eyebrow" }, dateLine),
-      h("h1", {}, room ? areaName(room.areaId) : greeting),
-      chips),
-    editBtn,
-  ].filter(Boolean));
+  const editBtn = h("button", { class: `pill ${pv.editing ? "primary" : ""}`, "aria-pressed": String(pv.editing), onclick: () => { pv.setEditing(!pv.editing); render(); } },
+    pv.editing ? null : icon("edit"), pv.editing ? "Done" : "Edit");
+  const hour = new Date().getHours();
+
+  if (room) {
+    homeHead.className = "home-head room";
+    homeHead.replaceChildren(
+      h("div", { class: "head-btns" },
+        h("button", { class: "round", "aria-label": "Back to the house", onclick: leaveRoom }, icon("back")),
+        editBtn),
+      h("h1", {}, areaName(room.areaId)), chips);
+    planHead.replaceChildren();
+  } else {
+    homeHead.className = "home-head";
+    homeHead.replaceChildren(
+      h("div", { class: "head-btns" }, h("span"),
+        h("button", { class: "round", "aria-label": "Add a task", onclick: () => taskForm(null) }, icon("plus"))),
+      h("p", { class: "eyebrow" }, new Date().toLocaleDateString("en-AU", { weekday: "long", day: "numeric", month: "long" })),
+      h("h1", {}, hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening"), chips);
+    planHead.replaceChildren(h("h2", {}, "Your home"), editBtn);
+  }
+
   homeTools.replaceChildren(...[
     room && !pv.editing ? h("button", { class: "pill", onclick: () => openSheet(() => areaSheet(room.areaId)) }, "Chores") : null,
-    room && pv.editing ? h("button", { class: "pill", onclick: () => openSheet(furnitureLibrary) }, icon("plus"), " Furniture") : null,
+    room && pv.editing ? h("button", { class: "pill", onclick: () => openSheet(() => areaSheet(room.areaId)) }, icon("room"), " Room") : null,
+    room && pv.editing ? h("button", { class: "pill primary", onclick: () => openSheet(furnitureLibrary) }, icon("sofa"), " Furniture") : null,
     !room && pv.editing ? h("button", { class: "pill", onclick: addRoom }, icon("plus"), " Room") : null,
-    pv.editing ? h("span", { class: "tool-hint" }, room ? "Drag corners to move walls. Drag a dot to add a corner." : "Drag rooms and corners. Tap a room to rename.") : h("span", { class: "spacer" }),
+    !room && pv.editing ? h("span", { class: "tool-hint" }, "Drag rooms and corners. Tap a room to rename.") : null,
     h("button", { class: "pill icon-btn", "aria-label": room ? "Fit the room" : "Show the whole property", onclick: () => room ? pv.fit() : pv.fitWhole() }, icon("fit")),
   ].filter(Boolean));
+
+  // The next couple of chores: due today and overdue first, for the open room or the whole house.
+  const idSet = new Set(ids);
+  const next = state.tasks.filter((t) => idSet.has(t.areaId)).sort((a, b) => daysUntil(a, today) - daysUntil(b, today));
+  const dueNow = next.filter((t) => daysUntil(t, today) <= 0);
+  const shown = (dueNow.length ? dueNow : next).slice(0, 2);
+  duePeek.replaceChildren(
+    h("div", { class: "section-head" }, h("h2", {}, dueNow.length ? "Due today" : "Coming up"),
+      h("button", { class: "link", onclick: room ? () => openSheet(() => areaSheet(room.areaId)) : toDue }, "See all")),
+    shown.length ? h("ul", { class: "list" }, shown.map((t) => taskRow(t, today, { tile: true }))) : h("p", { class: "empty" }, "Nothing to do here."));
   return homeEl;
 }
 
