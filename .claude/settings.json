@@ -5,10 +5,13 @@
       "Read(./.env.*)",
       "Read(~/.ssh/**)",
       "Bash(curl:*)",
-      "Bash(wget:*)"
+      "Bash(wget:*)",
+      "Bash(git push origin main:*)",
+      "Bash(git push origin HEAD:main:*)",
+      "Bash(git push --force:*)",
+      "Bash(git push -f:*)"
     ],
     "ask": [
-      "Bash(git push:*)",
       "Bash(npm install:*)"
     ]
   }
