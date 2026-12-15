@@ -115,7 +115,7 @@ nav button[aria-current="page"] .ic { stroke-width: 2.1; }
 #toast { position: fixed; left: 0; right: 0; margin: 0 auto; width: fit-content; bottom: calc(96px + env(safe-area-inset-bottom)); background: var(--ink-btn); color: var(--ink-btn-text); padding: 8px 8px 8px 18px; border-radius: 99px; display: flex; gap: 12px; align-items: center; max-width: 92vw; z-index: 20; box-shadow: var(--shadow-lift); animation: rise .35s var(--spring); font-weight: 500; font-size: .92rem; }
 #toast[hidden] { display: none; }
 #toast button { background: transparent; color: var(--accent); box-shadow: none; min-height: 36px; font-weight: 700; }
-body.home #toast { bottom: calc(150px + env(safe-area-inset-bottom)); }
+
 @keyframes rise { from { transform: translateY(14px) scale(.97); opacity: 0; } }
 
 /* dialogs */
@@ -148,18 +148,46 @@ dialog.sheet.open::backdrop { background: rgba(0, 0, 0, .28); }
 .lib-tile .meta { font-size: .75rem; }
 .thumb { flex: none; border-radius: 12px; background: var(--surface); }
 
-/* home: floor plan, full screen under floating header and tools */
-body.home main { max-width: none; padding: 0; }
-.plan-wrap { position: fixed; inset: 0; overflow: hidden; background: var(--bg); }
+/* home: header, plan (pan and zoom inside its box), due cards */
+body.home main { max-width: 680px; padding: 0; }
+.home-page { display: flex; flex-direction: column; height: 100vh; height: 100dvh; padding: calc(14px + env(safe-area-inset-top)) 0 calc(98px + env(safe-area-inset-bottom)); }
+.home-head { padding: 0 20px; }
+.head-btns { display: flex; justify-content: space-between; align-items: center; min-height: 44px; margin-bottom: 4px; }
+.round { width: 44px; height: 44px; padding: 0; border-radius: 22px; display: inline-grid; place-items: center; }
+.home-head.room { text-align: center; }
+.home-head.room .chips { justify-content: center; }
+.home-head.room h1 { margin-top: 4px; }
+.plan-head, .section-head { display: flex; align-items: center; justify-content: space-between; padding: 0 20px; }
+.plan-head { margin-top: 20px; }
+.plan-head:empty { display: none; }
+.plan-wrap { position: relative; flex: 1; min-height: 220px; overflow: hidden; }
 svg.plan { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab; }
 svg.plan:active { cursor: grabbing; }
-.plan-top { position: absolute; top: 0; left: 0; right: 0; display: flex; align-items: flex-start; gap: 10px; padding: calc(20px + env(safe-area-inset-top)) 20px 18px; pointer-events: none; background: linear-gradient(var(--bg) 70%, transparent); }
-.plan-top > * { pointer-events: auto; }
-.plan-top > div { flex: 1; pointer-events: none; }
-.plan-top .chips { pointer-events: auto; }
-.plan-top .back { flex: none; margin-top: 2px; }
-.plan-tools { position: absolute; left: 0; right: 0; bottom: calc(96px + env(safe-area-inset-bottom)); display: flex; gap: 8px; padding: 0 16px; pointer-events: none; align-items: center; }
+.plan-tools { position: absolute; left: 0; right: 0; bottom: 8px; display: flex; gap: 8px; padding: 0 16px; pointer-events: none; align-items: center; justify-content: center; }
 .plan-tools > * { pointer-events: auto; }
+.plan-tools > .icon-btn:last-child { margin-left: auto; }
+.due-peek { padding: 4px 16px 0; flex: none; }
+.due-peek .section-head { padding: 0 4px 10px; }
+.due-peek .empty { padding: 8px 0 4px; }
+button.link { background: none; box-shadow: none; color: var(--accent); padding: 6px 4px; min-height: 0; font-size: .92rem; }
+.tile { flex: none; align-self: center; width: 48px; height: 48px; margin-left: 12px; border-radius: 15px; display: grid; place-items: center; background: var(--accent-soft); color: var(--muted); }
+.tile .thumb { background: transparent; }
+.tone-bed { background: var(--fl-bed); } .tone-wet { background: var(--fl-wet); } .tone-kit { background: var(--fl-kit); } .tone-liv { background: var(--fl-liv); }
+.tone-hall { background: var(--surface-2); } .tone-out, .tone-lawn { background: var(--fl-lawn); } .tone-paving { background: var(--fl-paving); } .tone-pool { background: var(--fl-pool); }
+
+/* tick-off: the card shows as done while the bar asks to confirm */
+.task.pending .check::before { background: var(--accent); border-color: var(--accent); }
+.task.pending .check::after { content: ""; position: absolute; inset: 0; margin: auto; width: 10px; height: 6px; border: solid var(--accent-ink); border-width: 0 0 2.5px 2.5px; transform: translateY(-2px) rotate(-45deg); }
+.task.pending .name { text-decoration: line-through; color: var(--muted); }
+#confirm { position: fixed; left: 0; right: 0; margin: 0 auto; bottom: calc(96px + env(safe-area-inset-bottom)); width: min(360px, calc(100vw - 32px)); z-index: 30;
+  background: var(--surface); border-radius: 24px; box-shadow: var(--shadow-lift); padding: 16px; text-align: center;
+  transform: translateY(20px) scale(.96); opacity: 0; transition: transform .3s var(--spring), opacity .2s; }
+#confirm.show { transform: none; opacity: 1; }
+#confirm[hidden] { display: none; }
+#confirm p { margin: 0 0 12px; font-size: .95rem; }
+#confirm .actions { margin: 0; }
+#confirm .actions button { flex: 1; box-shadow: none; }
+#confirm .actions button:not(.primary) { background: var(--surface-2); }
 .pill { border-radius: 99px; padding: 8px 18px; min-height: 44px; background: var(--glass); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); display: inline-flex; align-items: center; gap: 6px; }
 .pill.icon-btn { width: 44px; height: 44px; padding: 0; justify-content: center; }
 .pill.primary { background: var(--ink-btn); color: var(--ink-btn-text); }
@@ -180,6 +208,7 @@ svg.plan:active { cursor: grabbing; }
 
 .item { cursor: pointer; outline: none; transition: opacity .3s var(--ease), filter .25s var(--ease); }
 .item .hit { fill: transparent; }
+.item.mini { pointer-events: none; }
 .item:hover, .item:focus-visible { filter: drop-shadow(0 0 3px var(--accent)); }
 .editing .item { cursor: move; }
 .item.dragging { filter: drop-shadow(0 10px 14px rgba(0, 0, 0, .25)); }
@@ -195,7 +224,7 @@ svg.plan:active { cursor: grabbing; }
 .f-b1 { fill: var(--f-b1); } .f-b2 { fill: var(--f-b2); } .f-b3 { fill: var(--f-b3); } .f-b4 { fill: var(--f-b4); }
 .f-bin-red { fill: var(--f-bin-red); } .f-bin-yellow { fill: var(--f-bin-yellow); } .f-bin-green { fill: var(--f-bin-green); }
 
-.label { fill: var(--text); font-weight: 600; letter-spacing: -.01em; text-anchor: middle; dominant-baseline: middle; pointer-events: none; }
+.label { fill: var(--text); font-weight: 600; letter-spacing: -.01em; text-anchor: middle; dominant-baseline: middle; pointer-events: none; paint-order: stroke; stroke: var(--bg); stroke-opacity: .7; stroke-linejoin: round; }
 .item-label { fill: var(--muted); font-weight: 500; opacity: 0; transition: opacity .2s; }
 .editing .item-label { opacity: 1; }
 .pbadge circle { fill: var(--accent); }

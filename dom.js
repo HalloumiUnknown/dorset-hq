@@ -31,6 +31,9 @@ const ICONS = {
   close: "M6 6l12 12M18 6L6 18",
   rotate: "M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6",
   back: "M15 5l-7 7 7 7",
+  edit: "M4.5 19.5l1-4L15.5 5.5l3 3-10 10zM13.5 7.5l3 3",
+  sofa: "M4 11V9a2 2 0 012-2h12a2 2 0 012 2v2M3 12a1.5 1.5 0 013 0v2h12v-2a1.5 1.5 0 013 0v5H3z",
+  room: "M7 4h10a3 3 0 013 3v10a3 3 0 01-3 3H7a3 3 0 01-3-3V7a3 3 0 013-3zM4 12h7v8",
 };
 export const icon = (name) =>
   svg("svg", { class: "ic", viewBox: "0 0 24 24", "aria-hidden": "true" }, svg("path", { d: ICONS[name] }));
