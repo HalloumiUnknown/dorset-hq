@@ -1,15 +1,16 @@
 # Dorset HQ
 
-Private home, cleaning and (soon) meal organiser. Installable PWA, works offline.
+A simple sharehouse organiser. Installable PWA, works offline.
 
-**Now:** a floor plan home screen (pan, pinch-zoom; open a room to see and arrange its furniture), recurring chores per room or piece of furniture (due date counts from "last done"), templates and due views. Everything is stored in Supabase behind logins:
-- **House login** (one shared password): a phone can look at the house plan and the shared rooms' chores, nothing more. The admin sees each phone by name and can kick any of them off.
-- **Your own login**: tick things off, edit shared rooms and your own private rooms. New housemates join with a single-use invite code and wait for admin approval.
-- **Private rooms** (bedrooms, bathroom) show as locked outlines to everyone not in them. Row Level Security in the database enforces all of this; the app only follows along.
+Four tabs:
+- **Today**: a calendar strip and your repeating tasks for the day (daily, weekly, monthly, yearly or custom; counted from when you last did it, or on a fixed schedule). A strip shows what the house has on.
+- **House**: this week's house jobs with "I'll do it" (jobs can take turns, e.g. front lawn / back lawn), a midweek nudge for unclaimed jobs, and the house calendar: guest heads-ups, and big events that need a majority of housemates to approve.
+- **Shop**: reusable shopping lists. Quick add, tick as you go (works offline, syncs later), and start a new shop from a list.
+- **Me**: your name, the house members, invites and approvals (admin), your data, sign out.
 
-**Next:** recipes, meal plan, shopping list, pantry and forecast.
+Two scopes only: **Mine** (just you) and **House** (approved housemates). Tasks and lists are private unless you switch on "Share with house". Row Level Security in Supabase enforces this; the app only follows along. It is access control, not encryption: whoever runs the database could read the raw data.
 
-The app talks to Supabase through its own small client (`api.js`, no third-party library). `config.js` holds the project URL and the publishable key, which is public by design: on its own it can read nothing.
+Code layout: `logic.js` (dates, repeats, weeks, approval rule; pure), `store.js` (the app's copy of the data and how a change applies; pure), `data.js` (sync with offline queue), `api.js` (own minimal Supabase client, no third-party library), `app.js` (screens). `config.js` holds the project URL and the publishable key, which is public by design.
 
 ## Run locally
 ```
@@ -22,10 +23,10 @@ Open http://localhost:8080. Service workers need `localhost` or HTTPS.
 ```
 node --test tests/*.test.mjs
 ```
-This includes static checks on the migrations (RLS on every table, nothing granted to anon, etc.).
+This includes static checks on the schema (RLS on every table, nothing granted to anon, etc.).
 
 ### Supabase RLS tests
-CI (`.github/workflows/test.yml`) applies `supabase/migrations/*.sql` to a throwaway local Supabase database and runs `supabase/tests/rls.test.sql`, which acts as different users (logged out, outsider, pending, member, admin, owner, new invitee, and the house login on registered / revoked / new phones). The script always ends with an error so everything rolls back; `RLS TESTS PASSED: N of N` means all good.
+CI (`.github/workflows/test.yml`) applies `supabase/migrations/*.sql` to a throwaway local Supabase database and runs `supabase/tests/rls.test.sql`, which acts as different users (logged out, outsider, pending, members, the admin, a removed member, a new invitee and someone with no house). The script always ends with an error so everything rolls back; `RLS TESTS PASSED: N of N` means all good.
 
 ### Database deploys
 Merging a new migration to `main` runs `.github/workflows/deploy-db.yml`, which applies it to the real project. Its secrets live only in the GitHub `production` environment, restricted to `main`.

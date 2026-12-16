@@ -1,11 +1,11 @@
 # Dorset HQ: project rules for Claude
 
-Personal household organiser PWA (cleaning/upkeep tasks, recipes, meal plan, shopping list, pantry forecast) for a sharehouse. Owner: Joseph. Windows + PowerShell: give PowerShell commands, not bash.
+Simple sharehouse organiser PWA: personal repeating tasks, weekly house jobs, a house calendar, shopping lists. Keep it simple; build nothing nobody asked for (parked: floor plan, recipes, meals, pantry, AI). Owner: Joseph. Windows + PowerShell: give PowerShell commands, not bash.
 
 ## Architecture (don't change without asking)
 - Static PWA, vanilla JS ES modules, **no build step, no dependencies**. Hosted free on GitHub Pages from a **public** repo.
 - Code is public; **data is private** behind Supabase auth. Row Level Security (RLS) does the enforcement, never the UI.
-- All persistence goes through `store.js`. Pure logic lives in `logic.js` (no DOM) so it is unit-testable.
+- All persistence goes through `data.js` (offline queue + sync) and `api.js`. Pure logic lives in `logic.js` and `store.js` (no DOM, no network) so it is unit-testable and portable to a future native app.
 - Offline service worker: bump `VERSION` in `sw.js` on every deploy.
 
 ## Privacy (public repo)
