@@ -98,8 +98,9 @@ test("the RLS tests touch every table", () => {
   for (const t of tables) assert.ok(rlsTests.includes(`public.${t}`), `rls.test.sql never uses public.${t}`);
 });
 
-test("a job can't be claimed three weeks running", () => {
+test("a job can't be claimed three weeks running, nor more than a fair share", () => {
   assert.match(schema, /create trigger house_claims_limit_streak before insert on public\.house_claims/);
+  assert.match(schema, /create trigger house_claims_fair_share before insert on public\.house_claims/);
 });
 
 test("sharing can only be changed by the owner", () => {

@@ -41,6 +41,7 @@ create function tests.id(k text) returns uuid language sql immutable as $$
     when 'T_GONE_SH' then 'cccccccc-0000-4000-8000-000000000006'   -- gone, shared with H1
     when 'HT1' then 'dddddddd-0000-4000-8000-000000000001'
     when 'HT2' then 'dddddddd-0000-4000-8000-000000000002'
+    when 'HT3' then 'dddddddd-0000-4000-8000-000000000003'
     when 'E_GUEST' then 'eeeeeeee-0000-4000-8000-000000000001'     -- member's guest heads-up
     when 'E_PARTY' then 'eeeeeeee-0000-4000-8000-000000000002'     -- member's party (needs approval)
     when 'E_H2'    then 'eeeeeeee-0000-4000-8000-000000000003'
@@ -150,6 +151,7 @@ insert into public.tasks (id, owner_id, household_id, title, shared) values
 
 insert into public.house_tasks (id, household_id, created_by, title, variants, start_week) values
   (tests.id('HT1'), tests.id('H1'), tests.id('owner'), 'Mow lawn', '["Front","Back"]', '2026-12-14'),
+  (tests.id('HT3'), tests.id('H1'), tests.id('owner'), 'Bins', '[]', '2026-12-14'),
   (tests.id('HT2'), tests.id('H2'), tests.id('outsider'), 'Other job', '[]', '2026-12-14');
 insert into public.house_claims (house_task_id, week, household_id, user_id) values
   (tests.id('HT1'), '2026-11-30', tests.id('H1'), tests.id('mate')),   -- two weeks ago, mate
@@ -246,7 +248,7 @@ select tests.changes('member: adds a private task', $q$insert into public.tasks 
 select tests.refused('member: bad repeat unit refused', $q$insert into public.tasks (title, unit) values ('x', 'fortnight')$q$);
 
 -- house jobs and claims
-select tests.sees('member: sees house jobs', $q$select * from public.house_tasks$q$, 1);
+select tests.sees('member: sees house jobs', $q$select * from public.house_tasks$q$, 2);
 select tests.sees('member: sees who claimed what', $q$select * from public.house_claims$q$, 3);
 select tests.changes('member: adds a house job', $q$insert into public.house_tasks (id, household_id, title, variants, start_week) values (gen_random_uuid(), tests.id('H1'), 'Clean kitchen', '[]', '2026-12-14')$q$, 1);
 select tests.refused('member: a job''s week starts on a Monday', $q$insert into public.house_tasks (household_id, title, start_week) values (tests.id('H1'), 'x', '2026-12-16')$q$);
@@ -257,6 +259,11 @@ select tests.refused('member: cannot claim an already claimed job', $q$insert in
 select tests.changes('member: cannot drop mate''s claim', $q$delete from public.house_claims where week = '2026-12-07'$q$, 0);
 select tests.changes('member: cannot mark mate''s claim done', $q$update public.house_claims set done = true where week = '2026-12-07'$q$, 0);
 select tests.refused('member: cannot take over a claim', $q$update public.house_claims set user_id = tests.id('member') where week = '2026-12-07'$q$);
+-- fair share: 2 jobs, 4 members -> 1 each, until Thursday of that week
+select tests.apply('member claims one job in a future week', $q$insert into public.house_claims (house_task_id, week, household_id) values (tests.id('HT1'), date_trunc('week', current_date)::date + 28, tests.id('H1'))$q$);
+select tests.refused('member: cannot take more than a fair share before Thursday', $q$insert into public.house_claims (house_task_id, week, household_id) values (tests.id('HT3'), date_trunc('week', current_date)::date + 28, tests.id('H1'))$q$);
+select tests.apply('member claims one job in a past week', $q$insert into public.house_claims (house_task_id, week, household_id) values (tests.id('HT1'), date_trunc('week', current_date)::date - 28, tests.id('H1'))$q$);
+select tests.changes('member: from Thursday the limit lifts', $q$insert into public.house_claims (house_task_id, week, household_id) values (tests.id('HT3'), date_trunc('week', current_date)::date - 28, tests.id('H1'))$q$, 1);
 select tests.refused('member: cannot claim an H2 job into H1', $q$insert into public.house_claims (house_task_id, week, household_id) values (tests.id('HT2'), '2026-12-14', tests.id('H1'))$q$);
 
 -- calendar and approval
@@ -301,6 +308,7 @@ select tests.apply('mate changes to no', $q$update public.event_votes set yes = 
 select tests.changes('mate: cannot delete member''s event', $q$delete from public.events where id = tests.id('E_PARTY')$q$, 0);
 
 select tests.refused('mate: cannot claim the same job a third week running', $q$insert into public.house_claims (house_task_id, week, household_id) values (tests.id('HT1'), '2026-12-14', tests.id('H1'))$q$);
+select tests.changes('mate: can still take the other job that week', $q$insert into public.house_claims (house_task_id, week, household_id) values (tests.id('HT3'), date_trunc('week', current_date)::date + 28, tests.id('H1'))$q$, 1);
 
 -- ---------- owner (admin) ----------
 select tests.act_as('owner');
@@ -335,7 +343,7 @@ select tests.refused('gone: cannot claim', $q$insert into public.house_claims (h
 
 -- ---------- pending, now approved ----------
 select tests.act_as('pending');
-select tests.sees('approved: now sees house jobs', $q$select * from public.house_tasks$q$, 1);
+select tests.sees('approved: now sees house jobs', $q$select * from public.house_tasks$q$, 2);
 
 -- ---------- newbie: invite codes ----------
 select tests.act_as('newbie');

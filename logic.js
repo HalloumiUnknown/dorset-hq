@@ -114,6 +114,14 @@ export function claimStreakBlocked(claims, jobId, week, userId, activeMembers) {
   return did(addDays(week, -7)) && did(addDays(week, -14));
 }
 
+// Fair share (also enforced by the database): until Thursday of the week, nobody claims more than
+// jobs / members (rounded up). From Thursday anyone may take what's left.
+export const fairShare = (jobs, members) => (members > 0 ? Math.ceil(jobs / members) : jobs);
+export function fairShareBlocked(claims, week, userId, jobs, members, today) {
+  if (today >= addDays(week, 3)) return false;
+  return claims.filter((c) => c.week === week && c.user_id === userId).length >= fairShare(jobs, members);
+}
+
 // Show the reminder from Wednesday when jobs are still unclaimed.
 export const midweek = (day) => (parse(day).getDay() + 6) % 7 >= 2;
 
