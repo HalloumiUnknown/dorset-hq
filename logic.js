@@ -106,6 +106,14 @@ export function parseJob(text) {
   return { title: text.slice(0, i).trim(), variants: variants.length > 1 ? variants : [] };
 }
 
+// Fair rotation (also enforced by the database): you can't claim a job you claimed in each of the
+// two weeks before, unless you're the only one in the house.
+export function claimStreakBlocked(claims, jobId, week, userId, activeMembers) {
+  if (activeMembers <= 1) return false;
+  const did = (w) => claims.some((c) => c.house_task_id === jobId && c.week === w && c.user_id === userId);
+  return did(addDays(week, -7)) && did(addDays(week, -14));
+}
+
 // Show the reminder from Wednesday when jobs are still unclaimed.
 export const midweek = (day) => (parse(day).getDay() + 6) % 7 >= 2;
 

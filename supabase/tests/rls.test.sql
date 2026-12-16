@@ -152,7 +152,10 @@ insert into public.house_tasks (id, household_id, created_by, title, variants, s
   (tests.id('HT1'), tests.id('H1'), tests.id('owner'), 'Mow lawn', '["Front","Back"]', '2026-12-14'),
   (tests.id('HT2'), tests.id('H2'), tests.id('outsider'), 'Other job', '[]', '2026-12-14');
 insert into public.house_claims (house_task_id, week, household_id, user_id) values
+  (tests.id('HT1'), '2026-11-30', tests.id('H1'), tests.id('mate')),   -- two weeks ago, mate
   (tests.id('HT1'), '2026-12-07', tests.id('H1'), tests.id('mate')),   -- last week, mate
+  (tests.id('HT2'), '2026-11-30', tests.id('H2'), tests.id('outsider')), -- outsider is alone in H2
+  (tests.id('HT2'), '2026-12-07', tests.id('H2'), tests.id('outsider')),
   (tests.id('HT1'), '2026-12-21', tests.id('H1'), tests.id('gone'));   -- next week, gone (open)
 
 insert into public.events (id, household_id, created_by, kind, title, day) values
@@ -192,7 +195,8 @@ select tests.sees('outsider: sees only own house', $q$select * from public.house
 select tests.sees('outsider: no H1 members', $q$select * from public.household_members where household_id = tests.id('H1')$q$, 0);
 select tests.sees('outsider: only own tasks', $q$select * from public.tasks$q$, 1);
 select tests.sees('outsider: no H1 jobs', $q$select * from public.house_tasks where household_id = tests.id('H1')$q$, 0);
-select tests.sees('outsider: no H1 claims', $q$select * from public.house_claims$q$, 0);
+select tests.sees('outsider: no H1 claims', $q$select * from public.house_claims where household_id = tests.id('H1')$q$, 0);
+select tests.changes('outsider: alone in the house, may claim a third week running', $q$insert into public.house_claims (house_task_id, week, household_id) values (tests.id('HT2'), '2026-12-14', tests.id('H2'))$q$, 1);
 select tests.sees('outsider: no H1 events', $q$select * from public.events where household_id = tests.id('H1')$q$, 0);
 select tests.sees('outsider: no H1 votes', $q$select * from public.event_votes$q$, 0);
 select tests.sees('outsider: no H1 lists', $q$select * from public.shopping_lists$q$, 0);
@@ -243,7 +247,7 @@ select tests.refused('member: bad repeat unit refused', $q$insert into public.ta
 
 -- house jobs and claims
 select tests.sees('member: sees house jobs', $q$select * from public.house_tasks$q$, 1);
-select tests.sees('member: sees who claimed what', $q$select * from public.house_claims$q$, 2);
+select tests.sees('member: sees who claimed what', $q$select * from public.house_claims$q$, 3);
 select tests.changes('member: adds a house job', $q$insert into public.house_tasks (id, household_id, title, variants, start_week) values (gen_random_uuid(), tests.id('H1'), 'Clean kitchen', '[]', '2026-12-14')$q$, 1);
 select tests.refused('member: a job''s week starts on a Monday', $q$insert into public.house_tasks (household_id, title, start_week) values (tests.id('H1'), 'x', '2026-12-16')$q$);
 select tests.changes('member: claims this week''s job', $q$insert into public.house_claims (house_task_id, week, household_id) values (tests.id('HT1'), '2026-12-14', tests.id('H1'))$q$, 1);
@@ -295,6 +299,8 @@ select tests.changes('mate: cannot change gone''s vote', $q$update public.event_
 select tests.refused('mate: cannot vote into the wrong house', $q$insert into public.event_votes (event_id, household_id, yes) values (tests.id('E_H2'), tests.id('H1'), true)$q$);
 select tests.apply('mate changes to no', $q$update public.event_votes set yes = false where user_id = tests.id('mate')$q$);
 select tests.changes('mate: cannot delete member''s event', $q$delete from public.events where id = tests.id('E_PARTY')$q$, 0);
+
+select tests.refused('mate: cannot claim the same job a third week running', $q$insert into public.house_claims (house_task_id, week, household_id) values (tests.id('HT1'), '2026-12-14', tests.id('H1'))$q$);
 
 -- ---------- owner (admin) ----------
 select tests.act_as('owner');

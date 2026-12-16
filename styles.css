@@ -29,7 +29,7 @@
 }
 
 * { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; }
+html { -webkit-text-size-adjust: 100%; touch-action: pan-x pan-y; }   /* no pinch or double-tap zoom */
 body {
   margin: 0; background: var(--bg); color: var(--text);
   font: 16px/1.45 Inter, -apple-system, system-ui, "Segoe UI", Roboto, sans-serif;
@@ -120,6 +120,7 @@ h1.sub { font-size: 1.55rem; letter-spacing: -.03em; }
 .job.done { opacity: .7; }
 .variant { justify-self: start; font-size: .78rem; font-weight: 600; background: var(--surface-2); border-radius: 99px; padding: 2px 9px; }
 .claim { white-space: nowrap; }
+.turn-done { font-size: .8rem; font-weight: 600; color: var(--muted); background: var(--surface-2); border-radius: 99px; padding: 6px 12px; white-space: nowrap; }
 .done-badge { width: 34px; height: 34px; border-radius: 50%; background: var(--ok-soft); color: var(--ok); display: grid; place-items: center; flex: none; }
 .event { padding-left: 14px; flex-wrap: wrap; }
 .event .date { width: 48px; height: 52px; flex: none; border-radius: 14px; background: var(--surface-2); display: grid; place-content: center; text-align: center; line-height: 1.05; }

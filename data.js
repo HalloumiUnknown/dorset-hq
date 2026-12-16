@@ -35,7 +35,7 @@ export async function refresh() {
     const [tasks, lists, items, members, house_tasks, claims, events, votes, invites] = await Promise.all([
       get("tasks"), get("shopping_lists", { order: "created_at.asc" }), get("shopping_items", { order: "created_at.asc" }),
       house("household_members", { order: "joined_at.asc" }), house("house_tasks", { order: "created_at.asc" }),
-      house("house_claims", { week: ["gte", addDays(weekStart(today), -7)] }),
+      house("house_claims", { week: ["gte", addDays(weekStart(today), -14)] }),   // two weeks back: the rotation rule
       house("events", { day: ["gte", addDays(today, -1)], order: "day.asc" }), house("event_votes"),
       active && m.role === "owner" ? get("invites", { household_id: ["eq", hid], order: "created_at.desc" }) : [],
     ]);
