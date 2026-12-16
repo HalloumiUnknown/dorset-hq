@@ -2,21 +2,75 @@ import {
   UNITS, uid, todayStr, bucket, dueDate, dueLabel, freqLabel, daysUntil,
   makeTask, applyTemplate, markDone,
 } from "./logic.js";
-import { load, save, exportJSON, parseImport } from "./store.js";
+import { exportJSON } from "./store.js";
+import { isOffline } from "./api.js";
+import * as R from "./remote.js";
+import { gate, accountSection } from "./account.js";
 import { h, svg, icon } from "./dom.js";
 import { ART } from "./furniture-art.js";
-import { FURNITURE, floorTone, roomWalls, findOnPlan, removeArea, rotateItem, nextName, roomAt, rectPts, snap, polyArea, dueCounts, validLayout, mergeLayout } from "./plan.js";
+import { FURNITURE, floorTone, roomWalls, findOnPlan, removeArea, rotateItem, nextName, roomAt, rectPts, snap, polyArea, dueCounts } from "./plan.js";
 import { createPlanView } from "./planview.js";
 
-let state = load();
+// state: what this person can see, from the database. base: the same as last saved there.
+let state = null, base = null, status = "loading", gateMsg = "", loadedAt = 0, planKey = "", needFit = false;
 let tab = "home";
 let openAreaId = null;
 
 const $ = (sel) => document.querySelector(sel);
 const view = $("#view");
+const ro = () => R.ctx.readOnly;
 
-const commit = () => { save(state); render(); };
-const areaName = (id) => state.areas.find((a) => a.id === id)?.name ?? "—";
+const commit = () => { saveTemplates(); render(); schedulePush(); };
+const areaName = (id) => state.areas.find((a) => a.id === id)?.name ?? state.plan.levels[0].rooms.find((r) => r.areaId === id)?.label ?? "—";
+
+// ---------- loading and saving ----------
+// Templates are personal shortcuts kept on this device.
+const TPL = "dorsethq.templates";
+function saveTemplates() { if (state) localStorage.setItem(TPL, JSON.stringify(state.templates)); }
+function localTemplates(s) { try { const t = JSON.parse(localStorage.getItem(TPL)); if (Array.isArray(t)) s.templates = t; } catch {} }
+
+async function boot(message = "") {
+  if (sheetContent) closeSheet();
+  status = "loading"; gateMsg = message; tab = "home"; openAreaId = null; $("#toast").hidden = true; render();
+  try { status = await R.resolve(); } catch (e) { status = "out"; gateMsg = e.message; }
+  if (status === "ready") {
+    try { await reloadData(false); } catch (e) { status = "error"; gateMsg = e.message; }
+  }
+  render();
+}
+
+async function reloadData(draw = true) {
+  const s = await R.load();
+  localTemplates(s);
+  const key = s.plan.levels[0].rooms.map((r) => r.id).join();
+  if (key !== planKey) { planKey = key; needFit = true; }
+  state = s; base = structuredClone(s); loadedAt = Date.now(); edits = saved = 0;
+  if (pv?.focus && !state.plan.levels[0].rooms.some((r) => r.id === pv.focus.id && !r.locked)) pv.setFocus(null);
+  if (draw) render();
+}
+
+// Changes are sent shortly after they're made. Offline, they wait and go when the connection is back.
+let pushTimer, pushing = false, edits = 0, saved = 0;
+function schedulePush() {
+  if (!state || ro()) return;
+  edits++;
+  clearTimeout(pushTimer);
+  pushTimer = setTimeout(flush, 400);
+}
+async function flush() {
+  if (pushing) { pushTimer = setTimeout(flush, 400); return; }
+  if (saved === edits) return;
+  pushing = true;
+  const n = edits, snap = structuredClone(state);
+  try {
+    await R.push(base, snap);
+    base = snap; saved = n;
+  } catch (e) {
+    if (isOffline(e)) toast("You're offline: changes will save when you're back online.");
+    else { toast(`Not saved: ${e.message}`); try { await reloadData(); } catch {} }
+  } finally { pushing = false; }
+}
+addEventListener("online", () => { if (saved !== edits) flush(); });
 
 // ---------- toast ----------
 let toastTimer;
@@ -73,7 +127,10 @@ const unitOptions = UNITS.map((u) => ({ value: u, label: u + "(s)" }));
 const areaOptions = () => state.areas.map((a) => ({ value: a.id, label: a.name }));
 
 // ---------- task / area actions ----------
+const viewOnly = () => toast("This phone can only look. Sign in as yourself (Settings) to make changes.");
+
 function taskForm(task, defaultAreaId) {
+  if (ro()) return viewOnly();
   const isNew = !task;
   openForm({
     title: isNew ? "New task" : "Edit task",
@@ -98,6 +155,7 @@ function taskForm(task, defaultAreaId) {
 // Ticking a task off asks first: the card shows as ticked and a bar at the bottom offers Cancel / Done.
 let pendingDone = null;
 function askDone(task, li) {
+  if (ro()) return viewOnly();
   const bar = $("#confirm");
   pendingDone?.li.classList.remove("pending");
   pendingDone = { task, li };
@@ -118,11 +176,12 @@ function completeTask(task) {
   const prev = task.lastDone;
   const today = todayStr();
   Object.assign(task, markDone(task, today));
-  state.log.push({ taskId: task.id, date: today });
+  const entry = { id: uid(), taskId: task.id, date: today, by: R.ctx.userId };
+  state.log.push(entry);
   commit();
   toast(`Done: ${task.name}`, () => {
     task.lastDone = prev;
-    state.log.pop();
+    state.log = state.log.filter((e) => e !== entry);
     commit();
   });
 }
@@ -138,7 +197,7 @@ function areaForm(area) {
     ].filter(Boolean),
     onSubmit: (v) => {
       if (isNew) {
-        const a = { id: uid(), name: v.name.trim(), templateId: v.templateId || null };
+        const a = { id: uid(), name: v.name.trim(), templateId: v.templateId || null, kind: "room" };
         state.areas.push(a);
         if (v.templateId) state.tasks.push(...applyTemplate(state, v.templateId, a.id, todayStr()));
         openAreaId = a.id; tab = "areas";
@@ -197,7 +256,7 @@ function renderDue() {
   for (const k in by) by[k].sort((a, b) => daysUntil(a, today) - daysUntil(b, today) || a.name.localeCompare(b.name));
   const nothing = !by.overdue.length && !by.today.length && !by.week.length;
   return h("div", {},
-    h("header", { class: "top" }, h("h1", {}, "Due"), h("button", { class: "primary", onclick: () => taskForm(null, state.areas[0]?.id) }, "+ Task")),
+    h("header", { class: "top" }, h("h1", {}, "Due"), ro() ? null : h("button", { class: "primary", onclick: () => taskForm(null, state.areas[0]?.id) }, "+ Task")),
     nothing ? h("p", { class: "empty" }, "Nothing due this week. 🎉") : null,
     section("Overdue", by.overdue, today),
     section("Today", by.today, today),
@@ -215,9 +274,9 @@ function renderAreas() {
       h("header", { class: "top" },
         h("button", { onclick: () => { openAreaId = null; render(); } }, "‹ Areas"),
         h("h1", {}, area.name),
-        h("button", { onclick: () => areaForm(area) }, "Edit"),
+        ro() ? h("span") : h("button", { onclick: () => areaForm(area) }, "Edit"),
       ),
-      h("div", { class: "row" },
+      ro() ? null : h("div", { class: "row" },
         h("button", { class: "primary", onclick: () => taskForm(null, area.id) }, "+ Task"),
         h("button", { onclick: () => applyTemplateForm(area) }, "+ From template"),
       ),
@@ -225,7 +284,7 @@ function renderAreas() {
     );
   }
   return h("div", {},
-    h("header", { class: "top" }, h("h1", {}, "Areas"), h("button", { class: "primary", onclick: () => areaForm(null) }, "+ Area")),
+    h("header", { class: "top" }, h("h1", {}, "Areas"), R.isAdmin() ? h("button", { class: "primary", onclick: () => areaForm(null) }, "+ Area") : null),
     h("ul", { class: "list" }, state.areas.map((a) => {
       const ts = state.tasks.filter((t) => t.areaId === a.id);
       const over = ts.filter((t) => bucket(t, today) === "overdue").length;
@@ -275,7 +334,7 @@ function renderTemplates() {
   return h("div", {},
     h("header", { class: "top" }, h("h1", {}, "Templates"), h("button", { class: "primary", onclick: () => {
       const t = { id: uid(), name: "New template", tasks: [] };
-      state.templates.push(t); save(state); templateEditor(t);
+      state.templates.push(t); saveTemplates(); templateEditor(t);
     } }, "+ Template")),
     h("p", { class: "hint" }, "Templates are reusable task sets. Add one to any area to create its routine."),
     h("ul", { class: "list" }, state.templates.map((t) => h("li", { class: "area" }, h("button", { class: "body", onclick: () => templateEditor(t) },
@@ -285,39 +344,15 @@ function renderTemplates() {
 }
 
 function renderSettings() {
-  const file = h("input", { type: "file", accept: "application/json,.json", hidden: true, onchange: async (e) => {
-    const f = e.target.files[0]; if (!f) return;
-    try {
-      const text = await f.text();
-      let obj = null;
-      try { obj = JSON.parse(text); } catch {}
-      if (obj?.app === "dorset-hq-layout") {
-        if (!validLayout(obj)) throw new Error("This layout file isn't valid.");
-        if (!confirm(`Replace the floor plan with this layout (${obj.rooms.length} rooms)? Your chores are kept.`)) return;
-        const r = mergeLayout(state, obj);
-        pv?.setFocus(null); commit(); pv?.fit();
-        toast(`Layout loaded: ${r.rooms} areas${r.added ? `, ${r.added} new items` : ""}`);
-      } else {
-        const data = parseImport(text);
-        if (confirm("Replace everything in this app with the imported data?")) { state = data; openAreaId = null; commit(); pv?.setFocus(null); pv?.fit(); toast("Import complete"); }
-      }
-    } catch (err) { alert(err.message || "Import failed"); }
-    e.target.value = "";
-  } });
   return h("div", {},
     h("header", { class: "top" }, h("h1", {}, "Settings")),
+    ...accountSection({ state, toast, reboot: () => boot(), reload: () => reloadData() }),
     h("section", {}, h("h3", {}, "Backup"),
-      h("p", { class: "hint" }, "Your data is stored on this device. Export a backup regularly, and use it to move data between devices until sync is added."),
-      h("div", { class: "row" },
-        h("button", { class: "primary", onclick: () => {
-          const a = h("a", { href: URL.createObjectURL(new Blob([exportJSON(state)], { type: "application/json" })), download: `dorset-hq-${todayStr()}.json` });
-          document.body.append(a); a.click(); a.remove();
-        } }, "Export backup"),
-        h("button", { onclick: () => file.click() }, "Import backup or layout"), file)),
-    h("section", {}, h("h3", {}, "Reset"),
-      h("button", { class: "danger", onclick: () => {
-        if (confirm("Delete all data and restore the sample house?")) { localStorage.removeItem("dorsethq.v1"); state = load(); openAreaId = null; render(); pv?.fit(); }
-      } }, "Reset to starter setup")),
+      h("p", { class: "hint" }, "Everything is saved to the house database. You can also download a copy of what you can see. Keep it private: it isn't locked."),
+      h("button", { onclick: () => {
+        const a = h("a", { href: URL.createObjectURL(new Blob([exportJSON(state)], { type: "application/json" })), download: `dorset-hq-${todayStr()}.json` });
+        document.body.append(a); a.click(); a.remove();
+      } }, "Download a copy")),
     h("p", { class: "hint" }, `${state.areas.length} areas · ${state.tasks.length} tasks · ${state.log.length} completions logged`),
   );
 }
@@ -362,9 +397,10 @@ function areaSheet(areaId) {
     meta = `${FURNITURE[where.item.type]?.label ?? "Furniture"}${room ? ` · in ${areaName(room.areaId)}` : ""}`;
   }
   const furniture = where?.room ? where.level.items.filter((i) => i.roomId === where.room.id) : [];
+  const canRemove = area.kind === "item" || R.isAdmin();
   return [
     sheetHead(area.name, meta),
-    h("div", { class: "row" },
+    ro() ? null : h("div", { class: "row" },
       where?.room && pv?.focus?.id !== where.room.id ? h("button", { class: "primary", onclick: () => { closeSheet(); enterRoom(where.room.id); } }, "Open room") : null,
       h("button", { class: where?.room && pv?.focus?.id !== where.room.id ? "" : "primary", onclick: () => taskForm(null, areaId) }, "+ Task"),
       h("button", { onclick: () => applyTemplateForm(area) }, "+ From template")),
@@ -375,14 +411,14 @@ function areaSheet(areaId) {
         h("span", { class: "name" }, areaName(it.areaId)),
         h("span", { class: "meta" }, `${state.tasks.filter((t) => t.areaId === it.areaId).length} tasks`, c.total ? h("b", { class: "badge" }, `${c.total} due`) : null)));
     }))) : null,
-    h("section", {}, h("h3", {}, "Layout"), h("div", { class: "row" },
+    ro() ? null : h("section", {}, h("h3", {}, "Layout"), h("div", { class: "row" },
       h("button", { onclick: () => areaForm(area) }, "Rename"),
       where?.item ? h("button", { onclick: () => {
         const items = where.level.items;
         items[items.indexOf(where.item)] = rotateItem(where.item);
         commit();
       } }, icon("rotate"), " Rotate") : null,
-      h("button", { class: "danger", onclick: () => {
+      canRemove && h("button", { class: "danger", onclick: () => {
         const extra = furniture.length ? ` and the ${furniture.length} pieces of furniture in it` : "";
         if (!confirm(`Remove ${area.name}${extra}, with all their tasks? This can't be undone.`)) return;
         removeArea(state, areaId); closeSheet(); commit();
@@ -429,16 +465,20 @@ function addRoom() {
 
 // ---------- home: header, the floor plan, and what's due ----------
 let pv = null, homeEl = null, homeHead = null, planHead = null, homeTools = null, duePeek = null;
-function enterRoom(roomId) { pv.setEditing(false); pv.setFocus(roomId); render(); }
+function enterRoom(roomId) {
+  const room = state.plan.levels[0].rooms.find((r) => r.id === roomId);
+  if (room?.locked) return toast(`${room.label} is private.`);
+  pv.setEditing(false); pv.setFocus(roomId); render();
+}
 function leaveRoom() { pv.setEditing(false); pv.setFocus(null); render(); }
 
 function renderHome() {
   if (!pv) {
     pv = createPlanView({
       getState: () => state, getToday: todayStr,
-      onOpen: (id) => openSheet(() => areaSheet(id)),
+      onOpen: (id) => state.areas.some((a) => a.id === id) ? openSheet(() => areaSheet(id)) : enterRoom(id),
       onEnterRoom: enterRoom,
-      onChange: () => save(state),
+      onChange: schedulePush,
     });
     homeHead = h("header", { class: "home-head" });
     planHead = h("div", { class: "plan-head" });
@@ -447,6 +487,7 @@ function renderHome() {
     homeEl = h("div", { class: "home-page" }, homeHead, planHead, h("div", { class: "plan-wrap" }, pv.el, homeTools), duePeek);
   }
   pv.refresh();
+  if (needFit) { needFit = false; requestAnimationFrame(() => pv.fit()); }
   const today = todayStr(), room = pv.focus, lv = state.plan.levels[0];
   const ids = room ? [room.areaId, ...lv.items.filter((i) => i.roomId === room.id).map((i) => i.areaId)] : state.areas.map((a) => a.id);
   const c = dueCounts(state.tasks, ids, today);
@@ -457,7 +498,8 @@ function renderHome() {
     !c.total ? h("span", { class: "chip" }, "All caught up") : null,
     room ? h("button", { class: "chip", onclick: () => openSheet(() => areaSheet(room.areaId)) }, `${polyArea(roomWalls(room)).toFixed(1)} m²`) : null,
   ].filter(Boolean));
-  const editBtn = h("button", { class: `pill ${pv.editing ? "primary" : ""}`, "aria-pressed": String(pv.editing), onclick: () => { pv.setEditing(!pv.editing); render(); } },
+  const canEdit = room ? !ro() : R.isAdmin();
+  const editBtn = !canEdit ? h("span") : h("button", { class: `pill ${pv.editing ? "primary" : ""}`, "aria-pressed": String(pv.editing), onclick: () => { pv.setEditing(!pv.editing); render(); } },
     pv.editing ? null : icon("edit"), pv.editing ? "Done" : "Edit");
   const hour = new Date().getHours();
 
@@ -473,7 +515,8 @@ function renderHome() {
     homeHead.className = "home-head";
     homeHead.replaceChildren(
       h("div", { class: "head-btns" }, h("span"),
-        h("button", { class: "round", "aria-label": "Add a task", onclick: () => taskForm(null) }, icon("plus"))),
+        ro() ? h("button", { class: "pill", onclick: () => { tab = "settings"; render(); } }, "View only · Sign in")
+          : h("button", { class: "round", "aria-label": "Add a task", onclick: () => taskForm(null) }, icon("plus"))),
       h("p", { class: "eyebrow" }, new Date().toLocaleDateString("en-AU", { weekday: "long", day: "numeric", month: "long" })),
       h("h1", {}, hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening"), chips);
     planHead.replaceChildren(h("h2", {}, "Your home"), editBtn);
@@ -501,6 +544,15 @@ function renderHome() {
 }
 
 function render() {
+  document.body.classList.toggle("gated", status !== "ready");
+  if (status !== "ready") {
+    document.body.classList.remove("home");
+    if (status === "loading") return view.replaceChildren(h("p", { class: "empty gate-loading" }, "Opening Dorset HQ…"));
+    if (status === "error") return view.replaceChildren(h("div", { class: "gate" }, h("p", { class: "form-error" }, `Couldn't load the house: ${gateMsg}`),
+      h("div", { class: "row" }, h("button", { class: "primary", onclick: () => boot() }, "Try again"),
+        h("button", { onclick: async () => { await R.signOutAll(); boot(); } }, "Sign out"))));
+    return view.replaceChildren(gate(status, { onDone: () => boot(), message: gateMsg }));
+  }
   const fn = { home: renderHome, due: renderDue, areas: renderAreas, templates: renderTemplates, settings: renderSettings }[tab];
   document.body.classList.toggle("home", tab === "home");
   view.replaceChildren(fn());
@@ -514,7 +566,13 @@ document.querySelectorAll("nav button").forEach((b) => {
   b.addEventListener("click", () => { if (sheetContent) closeSheet(); tab = b.dataset.tab; openAreaId = null; render(); });
 });
 $("#dlg").addEventListener("click", (e) => { if (e.target.id === "dlg") e.target.close(); });
-document.addEventListener("visibilitychange", () => { if (!document.hidden) render(); }); // refresh "today" after midnight
+// Coming back to the app: fetch what others changed (unless something is still being saved), and
+// refresh "today" after midnight.
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden || status !== "ready") return;
+  if (saved === edits && !pushing && Date.now() - loadedAt > 30000) reloadData().catch(() => render());
+  else render();
+});
 
-render();
+boot();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(() => {});
