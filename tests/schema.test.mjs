@@ -9,8 +9,9 @@ import { readFileSync, readdirSync } from "node:fs";
 const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
 const strip = (sql) => sql.replace(/--.*$/gm, ""); // drop comments
 const migrations = readdirSync(new URL("../supabase/migrations/", import.meta.url)).filter((f) => f.endsWith(".sql")).sort();
-const latest = migrations.at(-1);
-const schema = strip(read(`../supabase/migrations/${latest}`));
+// The schema is the last migration that rebuilds everything, plus the ones after it.
+const rebuild = migrations.findLastIndex((f) => /drop table if exists public\.task_completions/.test(read(`../supabase/migrations/${f}`)));
+const schema = strip(migrations.slice(rebuild).map((f) => read(`../supabase/migrations/${f}`)).join("\n"));
 const rlsTests = read("../supabase/tests/rls.test.sql");
 
 const tables = [...schema.matchAll(/create table public\.(\w+)/g)].map((m) => m[1]);
@@ -95,6 +96,10 @@ test("SECURITY DEFINER functions pin an empty search_path", () => {
 
 test("the RLS tests touch every table", () => {
   for (const t of tables) assert.ok(rlsTests.includes(`public.${t}`), `rls.test.sql never uses public.${t}`);
+});
+
+test("a job can't be claimed three weeks running", () => {
+  assert.match(schema, /create trigger house_claims_limit_streak before insert on public\.house_claims/);
 });
 
 test("sharing can only be changed by the owner", () => {

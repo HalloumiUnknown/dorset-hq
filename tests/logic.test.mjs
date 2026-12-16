@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   addInterval, addDays, weekStart, weeksBetween, dueDate, occursOn, tasksForDay, freqLabel, lateLabel,
-  variantFor, jobLabel, parseJob, midweek, eventStatus, uid, loginEmail, username, validUsername,
+  variantFor, jobLabel, parseJob, midweek, eventStatus, uid, loginEmail, username, validUsername, claimStreakBlocked,
 } from "../logic.js";
 
 const T = (o) => ({ title: "t", every: 1, unit: "week", fixed: false, start: "2026-12-01", last_done: null, ...o });
@@ -106,6 +106,16 @@ test("usernames become a non-deliverable email; full emails still work", () => {
   assert.equal(username("someone@example.com"), "someone@example.com");
   assert.ok(validUsername("joe") && validUsername("Mary.Jane_2"));
   assert.ok(!validUsername("jo") && !validUsername("joe smith") && !validUsername("a@b") && !validUsername("x".repeat(31)));
+});
+
+test("fair rotation: no third week running, unless you're alone", () => {
+  const c = (week, user_id, house_task_id = "j") => ({ house_task_id, week, user_id });
+  const two = [c("2026-11-30", "a"), c("2026-12-07", "a")];
+  assert.ok(claimStreakBlocked(two, "j", "2026-12-14", "a", 3));
+  assert.ok(!claimStreakBlocked(two, "j", "2026-12-14", "b", 3), "someone else may");
+  assert.ok(!claimStreakBlocked(two, "j", "2026-12-14", "a", 1), "alone in the house");
+  assert.ok(!claimStreakBlocked(two, "other", "2026-12-14", "a", 3), "a different job");
+  assert.ok(!claimStreakBlocked([c("2026-11-30", "a"), c("2026-12-07", "b")], "j", "2026-12-14", "a", 3), "not in a row");
 });
 
 test("uid makes UUIDs", () => assert.match(uid(), /^[0-9a-f-]{36}$/));

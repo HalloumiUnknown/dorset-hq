@@ -187,10 +187,12 @@ const unclaimed = () => db().house_tasks.filter((j) => !claimFor(j));
 
 function jobRow(job) {
   const w = thisWeek(), c = claimFor(job), mine = c?.user_id === me(), v = L.variantFor(job, w);
-  const status = !c ? "Nobody yet" : c.done ? `Done by ${nameOf(c.user_id)}` : mine ? "You're on it" : `${nameOf(c.user_id)} is on it`;
+  const status = !c && L.claimStreakBlocked(db().claims, job.id, w, me(), activeIds().length) ? "Nobody yet · you did it the last 2 weeks" : !c ? "Nobody yet" : c.done ? `Done by ${nameOf(c.user_id)}` : mine ? "You're on it" : `${nameOf(c.user_id)} is on it`;
   const claimKey = { house_task_id: job.id, week: w };
   let action = null;
-  if (!c) action = h("button", { class: "primary claim", onclick: () => D.change({ method: "POST", table: "house_claims", body: { ...claimKey, household_id: hid() } }) }, "I'll do it");
+  const blocked = !c && L.claimStreakBlocked(db().claims, job.id, w, me(), activeIds().length);
+  if (blocked) action = h("span", { class: "turn-done" }, "Someone else's turn");
+  else if (!c) action = h("button", { class: "primary claim", onclick: () => D.change({ method: "POST", table: "house_claims", body: { ...claimKey, household_id: hid() } }) }, "I'll do it");
   else if (mine && !c.done) action = h("div", { class: "row tight" },
     h("button", { class: "link", onclick: () => D.change({ method: "DELETE", table: "house_claims", match: claimKey }) }, "Drop"),
     h("button", { class: "primary", onclick: () => { D.change({ method: "PATCH", table: "house_claims", match: claimKey, body: { done: true } }); toast(`Done: ${job.title}`, () => D.change({ method: "PATCH", table: "house_claims", match: claimKey, body: { done: false } })); } }, "Done"));
@@ -505,6 +507,9 @@ async function sync() {
   render();
 }
 addEventListener("online", sync);
+// One size: no pinch or double-tap zoom (iOS ignores the viewport setting, so stop its gestures too).
+for (const ev of ["gesturestart", "gesturechange"]) document.addEventListener(ev, (e) => e.preventDefault());
+document.addEventListener("touchmove", (e) => { if (e.touches.length > 1) e.preventDefault(); }, { passive: false });
 document.addEventListener("visibilitychange", () => { if (!document.hidden) sync(); });
 setInterval(() => { if (!document.hidden) sync(); }, 60000);
 
