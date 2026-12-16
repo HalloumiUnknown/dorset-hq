@@ -28,3 +28,9 @@ test("only the publishable key is in the client, and no unsafe DOM or eval", () 
 test("sign-out only ends this device's session", () => {
   assert.match(read("api.js"), /\/auth\/v1\/logout\?scope=local/);
 });
+
+test("the version shown in the app matches the service worker", () => {
+  const sw = readFileSync(new URL("../sw.js", import.meta.url), "utf8").match(/dorset-hq-v(\d+)/)[1];
+  const app = readFileSync(new URL("../app.js", import.meta.url), "utf8").match(/APP_VERSION = (\d+)/)[1];
+  assert.equal(app, sw);
+});
