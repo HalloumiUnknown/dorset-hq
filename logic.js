@@ -15,6 +15,8 @@ export function loginEmail(name) {
   const n = name.trim().toLowerCase();
   return n.includes("@") ? n : `${n}@${LOGIN_DOMAIN}`;
 }
+// 3-30 letters, numbers, dots, dashes or underscores.
+export const validUsername = (name) => /^[a-z0-9._-]{3,30}$/.test(name.trim().toLowerCase());
 export const username = (email = "") => email.endsWith("@" + LOGIN_DOMAIN) ? email.slice(0, -LOGIN_DOMAIN.length - 1) : email;
 
 // ---------- dates (YYYY-MM-DD strings, local time) ----------
