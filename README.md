@@ -39,7 +39,7 @@ Merging a new migration to `main` runs `.github/workflows/deploy-db.yml`, which 
 5. When you change files, bump `VERSION` in `sw.js` so installed copies refresh.
 
 ## Privacy
-The code is public; the data isn't. Anyone can open the site, but without the house password or their own account they only see the welcome screen, and the database refuses everything else. Sign-ups are off in Supabase: accounts are made by the admin.
+The code is public; the data isn't. Anyone can open the site and make an account (a username and password), but an account sees only its own tasks and lists until it joins the house with a single-use invite code and the admin approves it. The database (Row Level Security) refuses everything else.
 
 ## Data safety
 Settings > Download a copy saves what you can see as a JSON file. It isn't locked, so keep it private and never commit it.

@@ -55,6 +55,20 @@ export async function signIn(email, password) {
   }
 }
 
+// Make an account (sign-ups must be on in Supabase, with email confirmation off: usernames
+// can't receive mail). Joining the house still needs an invite code and the admin's approval.
+export async function signUp(email, password) {
+  let d;
+  try { d = await call("/auth/v1/signup", { method: "POST", body: { email: email.trim(), password } }); }
+  catch (e) {
+    if (e instanceof ApiError && /registered|exists/i.test(e.message)) throw new ApiError("That username is taken. Try another.", e.status, e.code);
+    if (e instanceof ApiError && /signups? (are )?not allowed|disabled/i.test(e.message)) throw new ApiError("New accounts are switched off. Ask the house admin.", e.status, e.code);
+    throw e;
+  }
+  if (!d?.access_token) throw new ApiError("Account made, but it needs email confirmation, which usernames can't do. Ask the house admin to turn off \"Confirm email\" in Supabase.", 400);
+  return keep(d);
+}
+
 // Signs out this device only.
 export async function signOut() {
   const s = sess;

@@ -3,7 +3,7 @@
 import * as L from "./logic.js";
 import * as D from "./data.js";
 import { copyListOps, shopName } from "./store.js";
-import { signIn, signOut, user, rpc, rest, q, isOffline } from "./api.js";
+import { signIn, signUp, signOut, user, rpc, rest, q, isOffline } from "./api.js";
 import { h, icon } from "./dom.js";
 
 const $ = (s) => document.querySelector(s);
@@ -415,7 +415,7 @@ function renderMe() {
         h("div", { class: "grow" }, h("b", {}, x.user_id === me() ? `${x.display_name || "You"} (you)` : x.display_name || "Housemate"), h("p", { class: "meta" }, x.role === "owner" ? "Admin" : "Housemate")),
         isOwner() && x.role !== "owner" ? h("button", { class: "link danger", onclick: () => remove(x) }, "Remove") : null))),
       isOwner() ? h("div", { class: "card pad" }, h("b", {}, "Invite someone"),
-        h("p", { class: "hint" }, "In Supabase, add a user with the email username@dorset-hq.invalid (sign-ups are off), then give them their username, password and a code. It works once, for 7 days, and you approve them after they join."),
+        h("p", { class: "hint" }, "They make their own account in the app, then join with a code. It works once, for 7 days, and you approve them after they join."),
         ...invites.map((i) => h("div", { class: "code" }, h("code", {}, i.code), h("small", {}, `until ${shortDate(i.expires_at.slice(0, 10))}`),
           h("button", { onclick: async () => { try { await navigator.clipboard.writeText(i.code); toast("Copied"); } catch { toast("Couldn't copy"); } } }, "Copy"))),
         h("button", { onclick: () => online(() => rest("POST", "invites", { body: { household_id: hid(), expires_at: new Date(Date.now() + 7 * 864e5).toISOString() }, prefer: "return=minimal" }), "Invite code made") }, "Make an invite code")) : null,
@@ -449,16 +449,29 @@ function download() {
   document.body.append(a); a.click(); a.remove();
 }
 
-// ---------- sign in ----------
+// ---------- sign in / make an account ----------
+let signUpMode = false;
 function signInPage() {
-  const email = h("input", { required: true, autocomplete: "username", autocapitalize: "none", spellcheck: "false", maxlength: 120 });
-  const pw = h("input", { type: "password", required: true, autocomplete: "current-password" });
+  const name = h("input", { required: true, autocomplete: "username", autocapitalize: "none", spellcheck: "false", maxlength: 120 });
+  const pw = h("input", { type: "password", required: true, minlength: signUpMode ? 8 : 1, autocomplete: signUpMode ? "new-password" : "current-password" });
+  const pw2 = h("input", { type: "password", required: true, minlength: 8, autocomplete: "new-password" });
+  const after = async () => { D.clear(); tab = signUpMode ? "house" : "today"; signUpMode = false; render(); await sync(); };
+  const flip = (to) => () => { signUpMode = to; render(); };
   return h("div", { class: "page gate" },
     h("p", { class: "eyebrow" }, "Dorset HQ"),
-    h("h1", {}, "Welcome home"),
-    h("div", { class: "card pad" }, form(async () => { await signIn(L.loginEmail(email.value), pw.value); D.clear(); tab = "today"; render(); await sync(); },
-      field("Username", email), field("Password", pw), actions(h("span", { class: "spacer" }), submit("Sign in")))),
-    h("p", { class: "hint center" }, "Accounts are made by the house admin. Ask them for yours."));
+    h("h1", {}, signUpMode ? "Make an account" : "Welcome home"),
+    h("div", { class: "card pad" }, signUpMode
+      ? form(async () => {
+          if (!L.validUsername(name.value)) throw new Error("Usernames are 3 to 30 letters or numbers (dots, dashes and underscores are fine too).");
+          if (pw.value !== pw2.value) throw new Error("The passwords don't match.");
+          await signUp(L.loginEmail(name.value), pw.value); await after();
+        },
+        field("Username", name, "Letters and numbers, e.g. joe. You'll sign in with this."), field("Password", pw, "At least 8 characters."), field("Password again", pw2),
+        actions(h("span", { class: "spacer" }), submit("Make account")))
+      : form(async () => { await signIn(L.loginEmail(name.value), pw.value); await after(); },
+        field("Username", name), field("Password", pw), actions(h("span", { class: "spacer" }), submit("Sign in")))),
+    h("p", { class: "hint center" }, signUpMode ? "Next you join the house with an invite code from the admin, who then approves you." : "New here?"),
+    h("button", { class: "link", onclick: flip(!signUpMode) }, signUpMode ? "I already have an account" : "Make an account"));
 }
 
 // ---------- shell ----------

@@ -11,7 +11,7 @@ Simple sharehouse organiser PWA: personal repeating tasks, weekly house jobs, a 
 ## Privacy (public repo)
 - Never put a street name, suburb or address in the repo, site URL, app title, commit messages or test data. The app is called "Dorset HQ".
 - Never commit exports/backups, `.env` files, or any key. The Supabase **anon** key is public by design and may be in client code; the **service_role** key must never be in the repo, the client, or any file Claude reads.
-- Sign-ups must stay disabled in Supabase; housemates join via single-use invite codes.
+- Sign-ups are open (Joseph's decision, 2026-12-16): anyone can make an account in the app (username = name@dorset-hq.invalid, email confirmation off). House access still needs a single-use invite code AND the owner's approval; an account without them sees nothing but its own data.
 
 ## Security rules
 - No `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `eval` or inline scripts/handlers. Build DOM with the `h()` helper (text via `textContent`).

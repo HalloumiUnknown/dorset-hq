@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   addInterval, addDays, weekStart, weeksBetween, dueDate, occursOn, tasksForDay, freqLabel, lateLabel,
-  variantFor, jobLabel, parseJob, midweek, eventStatus, uid, loginEmail, username,
+  variantFor, jobLabel, parseJob, midweek, eventStatus, uid, loginEmail, username, validUsername,
 } from "../logic.js";
 
 const T = (o) => ({ title: "t", every: 1, unit: "week", fixed: false, start: "2026-12-01", last_done: null, ...o });
@@ -104,6 +104,8 @@ test("usernames become a non-deliverable email; full emails still work", () => {
   assert.equal(loginEmail("Someone@Example.com"), "someone@example.com");
   assert.equal(username("joe@dorset-hq.invalid"), "joe");
   assert.equal(username("someone@example.com"), "someone@example.com");
+  assert.ok(validUsername("joe") && validUsername("Mary.Jane_2"));
+  assert.ok(!validUsername("jo") && !validUsername("joe smith") && !validUsername("a@b") && !validUsername("x".repeat(31)));
 });
 
 test("uid makes UUIDs", () => assert.match(uid(), /^[0-9a-f-]{36}$/));
