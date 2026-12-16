@@ -172,7 +172,7 @@ function taskSheet(t) {
     closeSheet();
   },
   field("Task", title),
-  field("Repeats", h("div", {}, chips, custom)),
+  h("div", { class: "field", role: "group", "aria-label": "Repeats" }, h("span", {}, "Repeats"), chips, custom),
   field(isNew ? "Starts" : "Starts / started", start),
   fixed.el,
   inHouse() ? share.el : null,
@@ -200,6 +200,9 @@ function jobRow(job) {
   else if (mine && !c.done) action = h("div", { class: "row tight" },
     h("button", { class: "link", onclick: () => D.change({ method: "DELETE", table: "house_claims", match: claimKey }) }, "Drop"),
     h("button", { class: "primary", onclick: () => { D.change({ method: "PATCH", table: "house_claims", match: claimKey, body: { done: true } }); toast(`Done: ${job.title}`, () => D.change({ method: "PATCH", table: "house_claims", match: claimKey, body: { done: false } })); } }, "Done"));
+  else if (mine && c.done) action = h("div", { class: "row tight" },
+    h("button", { class: "link", onclick: () => D.change({ method: "PATCH", table: "house_claims", match: claimKey, body: { done: false } }) }, "Undo"),
+    h("span", { class: "done-badge", "aria-label": "Done" }, icon("check")));
   else if (c.done) action = h("span", { class: "done-badge", "aria-label": "Done" }, icon("check"));
   return h("li", { class: `card job ${c ? "" : "free"} ${c?.done ? "done" : ""}` },
     h("button", { class: "body", onclick: () => jobSheet(job) },
