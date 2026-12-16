@@ -236,3 +236,26 @@ button.link { background: none; box-shadow: none; color: var(--accent); padding:
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after, dialog.sheet { transition-duration: 0s !important; animation-duration: 0s !important; }
 }
+
+/* ---------- sign-in, joining, account and admin ---------- */
+body.gated nav { display: none; }
+.gate { max-width: 440px; margin: 0 auto; padding-top: max(8vh, 24px); display: grid; gap: 16px; }
+.gate h1 { margin: 0; }
+.gate-loading { padding-top: 30vh; text-align: center; }
+.card { background: var(--surface); border-radius: var(--r-card); box-shadow: var(--shadow); padding: 18px; }
+.form.card h2 { margin: 0; }
+.form-error { color: var(--danger); background: var(--danger-soft); border-radius: var(--r-btn); padding: 10px 14px; margin: 0; font-size: .9rem; }
+.form-error[hidden] { display: none; }
+.account .form.card, .admin section { margin-bottom: 14px; }
+.admin .list { margin: 10px 0; }
+.person { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; flex-wrap: wrap; }
+.person.col { flex-direction: column; align-items: stretch; }
+.person .meta { margin-top: 2px; }
+.person .row { margin: 0; flex-wrap: wrap; }
+.person select { font: inherit; padding: 9px 12px; border: 1px solid var(--line-strong); border-radius: var(--r-btn); background: var(--bg); color: var(--text); flex: 1; min-width: 0; }
+.person code, .admin code { font-size: .95rem; letter-spacing: .04em; word-break: break-all; }
+.pickrow { display: flex; align-items: center; gap: 14px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.pickrow > span { flex: 1; font-weight: 600; }
+.form .pickrow label { display: flex; flex-direction: row; align-items: center; gap: 6px; color: var(--text); font-weight: 400; font-size: .9rem; }
+.form .pickrow input { width: 20px; min-height: 20px; height: 20px; padding: 0; accent-color: var(--accent); }
+.room.locked > * { fill: var(--surface-2); }

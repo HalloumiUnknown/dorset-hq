@@ -2,8 +2,14 @@
 
 Private home, cleaning and (soon) meal organiser. Installable PWA, works offline.
 
-**Now:** a floor plan home screen (pan, pinch-zoom, drag furniture, reshape rooms; zoom in to see furniture and due tasks), recurring tasks per room or piece of furniture (due date counts from "last done"), templates, due views, backup/restore. Data is stored on the device (`localStorage`). The repo only contains a generic sample house; your real layout stays on your device (and later in the private database).
-**Next:** Supabase logins and sync (database in `supabase/migrations/`: shared and private rooms, a view-only house login per registered phone, invites with admin approval), then recipes, meal plan, shopping list, pantry and forecast.
+**Now:** a floor plan home screen (pan, pinch-zoom; open a room to see and arrange its furniture), recurring chores per room or piece of furniture (due date counts from "last done"), templates and due views. Everything is stored in Supabase behind logins:
+- **House login** (one shared password): a phone can look at the house plan and the shared rooms' chores, nothing more. The admin sees each phone by name and can kick any of them off.
+- **Your own login**: tick things off, edit shared rooms and your own private rooms. New housemates join with a single-use invite code and wait for admin approval.
+- **Private rooms** (bedrooms, bathroom) show as locked outlines to everyone not in them. Row Level Security in the database enforces all of this; the app only follows along.
+
+**Next:** recipes, meal plan, shopping list, pantry and forecast.
+
+The app talks to Supabase through its own small client (`api.js`, no third-party library). `config.js` holds the project URL and the publishable key, which is public by design: on its own it can read nothing.
 
 ## Run locally
 ```
@@ -31,8 +37,8 @@ Merging a new migration to `main` runs `.github/workflows/deploy-db.yml`, which 
 4. Visit `https://<you>.github.io/<repo>/`. On iPhone: Safari > Share > Add to Home Screen.
 5. When you change files, bump `VERSION` in `sw.js` so installed copies refresh.
 
-## Important: Phase 1 privacy
-There is no login yet. Anyone who opens the URL sees an empty/starter app, **not your data**, because your data lives only in your own browser. Don't deploy the multi-user version until Supabase auth and RLS are in place and tested.
+## Privacy
+The code is public; the data isn't. Anyone can open the site, but without the house password or their own account they only see the welcome screen, and the database refuses everything else. Sign-ups are off in Supabase: accounts are made by the admin.
 
 ## Data safety
-Settings > Export backup downloads a JSON file. Do this occasionally; browser storage can be cleared.
+Settings > Download a copy saves what you can see as a JSON file. It isn't locked, so keep it private and never commit it.

@@ -85,14 +85,14 @@ export function createPlanView({ getState, getToday, onOpen, onEnterRoom, onChan
     for (const room of rooms) {
       // The house plan draws each room's outline; an open room draws its own detailed walls.
       const pts = focus ? roomWalls(room) : room.pts;
-      const b = bounds(pts), name = areaName(room.areaId);
+      const b = bounds(pts), name = areaName(room.areaId) || room.label || "";
       const all = dueCounts(st.tasks, [room.areaId, ...roomItems(room).map((i) => i.areaId)], today);
       const shape = () => room.surface === "pool"
         ? svg("path", { d: smoothPathD(pts) })
         : svg("polygon", { points: pts.map((p) => p.join(",")).join(" ") });
       roomEls.push(svg("g", {
-        class: `room t-${floorTone(room, name)} ${room.outdoor ? "outdoor" : ""} ${all.total ? "has-due" : ""}`, "data-kind": "room", "data-id": room.id,
-        tabindex: 0, role: "button", "aria-label": `${name}${all.total ? `, ${all.total} due` : ""}`,
+        class: `room t-${floorTone(room, name)} ${room.outdoor ? "outdoor" : ""} ${all.total ? "has-due" : ""} ${room.locked ? "locked" : ""}`, "data-kind": "room", "data-id": room.id,
+        tabindex: 0, role: "button", "aria-label": `${name}${room.locked ? " (private)" : ""}${all.total ? `, ${all.total} due` : ""}`,
       }, shape()));
       if (!room.outdoor) wallEls.push(shape());
       if (!focus) {
