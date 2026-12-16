@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   addInterval, addDays, weekStart, weeksBetween, dueDate, occursOn, tasksForDay, freqLabel, lateLabel,
-  variantFor, jobLabel, parseJob, midweek, eventStatus, uid, loginEmail, username, validUsername, claimStreakBlocked,
+  variantFor, jobLabel, parseJob, midweek, eventStatus, uid, loginEmail, username, validUsername, claimStreakBlocked, fairShare, fairShareBlocked,
 } from "../logic.js";
 
 const T = (o) => ({ title: "t", every: 1, unit: "week", fixed: false, start: "2026-12-01", last_done: null, ...o });
@@ -116,6 +116,15 @@ test("fair rotation: no third week running, unless you're alone", () => {
   assert.ok(!claimStreakBlocked(two, "j", "2026-12-14", "a", 1), "alone in the house");
   assert.ok(!claimStreakBlocked(two, "other", "2026-12-14", "a", 3), "a different job");
   assert.ok(!claimStreakBlocked([c("2026-11-30", "a"), c("2026-12-07", "b")], "j", "2026-12-14", "a", 3), "not in a row");
+});
+
+test("fair share: jobs / people rounded up, lifted from Thursday", () => {
+  assert.equal(fairShare(5, 5), 1); assert.equal(fairShare(6, 5), 2); assert.equal(fairShare(1, 4), 1); assert.equal(fairShare(3, 1), 3);
+  const mine = [{ week: "2026-12-14", user_id: "a" }];
+  assert.ok(fairShareBlocked(mine, "2026-12-14", "a", 4, 4, "2026-12-16"), "Wednesday: one each");
+  assert.ok(!fairShareBlocked(mine, "2026-12-14", "b", 4, 4, "2026-12-16"), "others still can");
+  assert.ok(!fairShareBlocked(mine, "2026-12-14", "a", 4, 4, "2026-12-17"), "Thursday: lifted");
+  assert.ok(!fairShareBlocked(mine, "2026-12-14", "a", 6, 4, "2026-12-16"), "6 jobs, 4 people: 2 each");
 });
 
 test("uid makes UUIDs", () => assert.match(uid(), /^[0-9a-f-]{36}$/));

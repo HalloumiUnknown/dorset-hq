@@ -187,11 +187,15 @@ const unclaimed = () => db().house_tasks.filter((j) => !claimFor(j));
 
 function jobRow(job) {
   const w = thisWeek(), c = claimFor(job), mine = c?.user_id === me(), v = L.variantFor(job, w);
-  const status = !c && L.claimStreakBlocked(db().claims, job.id, w, me(), activeIds().length) ? "Nobody yet · you did it the last 2 weeks" : !c ? "Nobody yet" : c.done ? `Done by ${nameOf(c.user_id)}` : mine ? "You're on it" : `${nameOf(c.user_id)} is on it`;
+  const status = !c && L.claimStreakBlocked(db().claims, job.id, w, me(), activeIds().length) ? "Nobody yet · you did it the last 2 weeks"
+    : !c && L.fairShareBlocked(db().claims, w, me(), db().house_tasks.length, activeIds().length, today()) ? "Nobody yet · you have your fair share this week"
+    : !c ? "Nobody yet" : c.done ? `Done by ${nameOf(c.user_id)}` : mine ? "You're on it" : `${nameOf(c.user_id)} is on it`;
   const claimKey = { house_task_id: job.id, week: w };
   let action = null;
-  const blocked = !c && L.claimStreakBlocked(db().claims, job.id, w, me(), activeIds().length);
-  if (blocked) action = h("span", { class: "turn-done" }, "Someone else's turn");
+  const streak = !c && L.claimStreakBlocked(db().claims, job.id, w, me(), activeIds().length);
+  const share = !c && !streak && L.fairShareBlocked(db().claims, w, me(), db().house_tasks.length, activeIds().length, today());
+  if (streak) action = h("span", { class: "turn-done" }, "Someone else's turn");
+  else if (share) action = h("span", { class: "turn-done" }, "Free from Thu");
   else if (!c) action = h("button", { class: "primary claim", onclick: () => D.change({ method: "POST", table: "house_claims", body: { ...claimKey, household_id: hid() } }) }, "I'll do it");
   else if (mine && !c.done) action = h("div", { class: "row tight" },
     h("button", { class: "link", onclick: () => D.change({ method: "DELETE", table: "house_claims", match: claimKey }) }, "Drop"),
@@ -234,6 +238,7 @@ function renderHouse() {
       h("button", { class: "round primary", "aria-label": "Add to the house", onclick: addSheet }, icon("plus"))),
     h("section", {},
       h("h3", {}, `This week · ${shortDate(w)} – ${shortDate(L.addDays(w, 6))}`),
+      jobs.length && activeIds().length > 1 ? h("p", { class: "hint share" }, `Fair share: up to ${L.fairShare(jobs.length, activeIds().length)} job${L.fairShare(jobs.length, activeIds().length) > 1 ? "s" : ""} each until Thursday, then anyone can take what's left.`) : null,
       free.length && L.midweek(today()) ? h("p", { class: "nudge" }, icon("bell"), `${free.length} job${free.length > 1 ? "s are" : " is"} still free this week. Could you take one?`) : null,
       jobs.length ? h("ul", { class: "list" }, jobs.map(jobRow))
         : h("div", { class: "empty" }, h("p", {}, "No house jobs yet."), h("button", { class: "primary", onclick: () => jobSheet(null) }, "Add a house job"))),
