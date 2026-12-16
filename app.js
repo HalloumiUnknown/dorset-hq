@@ -6,6 +6,8 @@ import { copyListOps, shopName } from "./store.js";
 import { signIn, signUp, signOut, user, rpc, rest, q, isOffline } from "./api.js";
 import { h, icon } from "./dom.js";
 
+const APP_VERSION = 16;   // keep equal to VERSION in sw.js (a test checks)
+
 const $ = (s) => document.querySelector(s);
 const view = $("#view");
 let tab = "today", day = L.todayStr(), openListId = null;
@@ -150,17 +152,21 @@ function taskSheet(t) {
   const u = h("select", { "aria-label": "Unit" }, L.UNITS.map((x) => h("option", { value: x }, x + "s")));
   u.value = unit;
   const custom = h("div", { class: "custom" }, h("span", {}, "Every"), n, u);
-  custom.hidden = !!PRESETS.find(([, e, un]) => e === every && un === unit);
-  const chips = h("div", { class: "seg", role: "radiogroup" });
-  const drawChips = () => {
-    const preset = custom.hidden ? PRESETS.find(([, e, un]) => e === every && un === unit) : null;
-    chips.replaceChildren(...PRESETS.map(([label, e, un]) => h("button", { type: "button", role: "radio", "aria-checked": String(preset?.[0] === label),
-      onclick: () => { every = e; unit = un; n.value = e; u.value = un; custom.hidden = true; drawChips(); } }, label)),
-    h("button", { type: "button", role: "radio", "aria-checked": String(!preset), onclick: () => { custom.hidden = false; drawChips(); } }, "Custom"));
-  };
+  // Native radio buttons (not custom buttons): they behave the same in every phone browser.
+  const initial = PRESETS.find(([, e, un]) => e === every && un === unit)?.[0] ?? "Custom";
+  custom.hidden = initial !== "Custom";
+  const group = "repeats-" + L.uid();
+  const chips = h("div", { class: "seg", role: "radiogroup", "aria-label": "Repeats" }, [...PRESETS, ["Custom"]].map(([label, e, un]) => {
+    const r = h("input", { type: "radio", name: group, value: label });
+    r.checked = label === initial;
+    r.addEventListener("change", () => {
+      if (!r.checked) return;
+      if (e) { every = e; unit = un; n.value = e; u.value = un; custom.hidden = true; } else custom.hidden = false;
+    });
+    return h("label", {}, r, h("span", {}, label));
+  }));
   n.addEventListener("input", () => { every = Math.max(1, Math.floor(+n.value) || 1); });
   u.addEventListener("change", () => { unit = u.value; });
-  drawChips();
   const start = h("input", { type: "date", required: true, value: t?.start ?? today() });
   const fixed = toggle("Fixed schedule", "Off: the next date counts from when you last did it.", t?.fixed);
   const share = toggle("Share with house", "Housemates can see it (not change it).", t?.shared);
@@ -442,7 +448,7 @@ function renderMe() {
           if (D.pending() && !confirm(`${D.pending()} change(s) haven't reached the database yet and will be lost. Sign out anyway?`)) return;
           await signOut(); D.clear(); tab = "today"; render();
         } }, "Sign out")),
-      h("p", { class: "hint" }, syncLine())));
+      h("p", { class: "hint" }, `${syncLine()} · version ${APP_VERSION}`)));
 }
 
 function syncLine() {
