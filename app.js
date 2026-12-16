@@ -1,578 +1,501 @@
-import {
-  UNITS, uid, todayStr, bucket, dueDate, dueLabel, freqLabel, daysUntil,
-  makeTask, applyTemplate, markDone,
-} from "./logic.js";
-import { exportJSON } from "./store.js";
-import { isOffline } from "./api.js";
-import * as R from "./remote.js";
-import { gate, accountSection } from "./account.js";
-import { h, svg, icon } from "./dom.js";
-import { ART } from "./furniture-art.js";
-import { FURNITURE, floorTone, roomWalls, findOnPlan, removeArea, rotateItem, nextName, roomAt, rectPts, snap, polyArea, dueCounts } from "./plan.js";
-import { createPlanView } from "./planview.js";
+// The screens. Four tabs: Today, House, Shop, Me. Data and rules live in the database (data.js,
+// api.js); dates and repeats in logic.js; this file only draws and reacts to taps.
+import * as L from "./logic.js";
+import * as D from "./data.js";
+import { copyListOps, shopName } from "./store.js";
+import { signIn, signOut, user, rpc, rest, q, isOffline } from "./api.js";
+import { h, icon } from "./dom.js";
 
-// state: what this person can see, from the database. base: the same as last saved there.
-let state = null, base = null, status = "loading", gateMsg = "", loadedAt = 0, planKey = "", needFit = false;
-let tab = "home";
-let openAreaId = null;
-
-const $ = (sel) => document.querySelector(sel);
+const $ = (s) => document.querySelector(s);
 const view = $("#view");
-const ro = () => R.ctx.readOnly;
+let tab = "today", day = L.todayStr(), openListId = null;
 
-const commit = () => { saveTemplates(); render(); schedulePush(); };
-const areaName = (id) => state.areas.find((a) => a.id === id)?.name ?? state.plan.levels[0].rooms.find((r) => r.areaId === id)?.label ?? "—";
-
-// ---------- loading and saving ----------
-// Templates are personal shortcuts kept on this device.
-const TPL = "dorsethq.templates";
-function saveTemplates() { if (state) localStorage.setItem(TPL, JSON.stringify(state.templates)); }
-function localTemplates(s) { try { const t = JSON.parse(localStorage.getItem(TPL)); if (Array.isArray(t)) s.templates = t; } catch {} }
-
-async function boot(message = "") {
-  if (sheetContent) closeSheet();
-  status = "loading"; gateMsg = message; tab = "home"; openAreaId = null; $("#toast").hidden = true; render();
-  try { status = await R.resolve(); } catch (e) { status = "out"; gateMsg = e.message; }
-  if (status === "ready") {
-    try { await reloadData(false); } catch (e) { status = "error"; gateMsg = e.message; }
-  }
-  render();
+const db = () => D.db;
+const me = () => user()?.id;
+const today = () => L.todayStr();
+const inHouse = () => db().membership?.status === "active";
+const isOwner = () => inHouse() && db().membership.role === "owner";
+const hid = () => db().membership?.household_id;
+const activeIds = () => db().members.filter((m) => m.status === "active").map((m) => m.user_id);
+function nameOf(uid) {
+  if (uid === me()) return "You";
+  const m = db().members.find((x) => x.user_id === uid && x.status === "active");
+  return m ? m.display_name || "Housemate" : "Former member";
 }
-
-async function reloadData(draw = true) {
-  const s = await R.load();
-  localTemplates(s);
-  const key = s.plan.levels[0].rooms.map((r) => r.id).join();
-  if (key !== planKey) { planKey = key; needFit = true; }
-  state = s; base = structuredClone(s); loadedAt = Date.now(); edits = saved = 0;
-  if (pv?.focus && !state.plan.levels[0].rooms.some((r) => r.id === pv.focus.id && !r.locked)) pv.setFocus(null);
-  if (draw) render();
-}
-
-// Changes are sent shortly after they're made. Offline, they wait and go when the connection is back.
-let pushTimer, pushing = false, edits = 0, saved = 0;
-function schedulePush() {
-  if (!state || ro()) return;
-  edits++;
-  clearTimeout(pushTimer);
-  pushTimer = setTimeout(flush, 400);
-}
-async function flush() {
-  if (pushing) { pushTimer = setTimeout(flush, 400); return; }
-  if (saved === edits) return;
-  pushing = true;
-  const n = edits, snap = structuredClone(state);
-  try {
-    await R.push(base, snap);
-    base = snap; saved = n;
-  } catch (e) {
-    if (isOffline(e)) toast("You're offline: changes will save when you're back online.");
-    else { toast(`Not saved: ${e.message}`); try { await reloadData(); } catch {} }
-  } finally { pushing = false; }
-}
-addEventListener("online", () => { if (saved !== edits) flush(); });
+const shortDate = (s) => L.parse(s).toLocaleDateString("en-AU", { day: "numeric", month: "short" });
+const longDate = (s) => L.parse(s).toLocaleDateString("en-AU", { weekday: "long", day: "numeric", month: "long" });
 
 // ---------- toast ----------
 let toastTimer;
 function toast(msg, undo) {
   const t = $("#toast");
-  t.replaceChildren(...[h("span", {}, msg), undo ? h("button", { onclick: () => { undo(); t.hidden = true; } }, "Undo") : null].filter(Boolean));
+  t.replaceChildren(h("span", {}, msg), undo ? h("button", { onclick: () => { undo(); t.hidden = true; } }, "Undo") : "");
   t.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (t.hidden = true), 5000);
+  toastTimer = setTimeout(() => (t.hidden = true), 4500);
 }
-
-// ---------- generic form dialog ----------
-function openForm({ title, fields, submitLabel = "Save", onSubmit, onDelete }) {
-  const dlg = $("#dlg");
-  const form = h("form", { method: "dialog", class: "form" });
-  const inputs = {};
-  form.append(h("h2", {}, title));
-  for (const f of fields) {
-    let input;
-    if (f.type === "select") {
-      input = h("select", {}, f.options.map((o) => h("option", { value: o.value }, o.label)));
-      input.value = f.value ?? f.options[0]?.value ?? "";
-    } else if (f.type === "textarea") {
-      input = h("textarea", { rows: 2 });
-      input.value = f.value ?? "";
-    } else {
-      input = h("input", { type: f.type || "text", min: f.min, max: f.max, placeholder: f.placeholder });
-      input.value = f.value ?? "";
-    }
-    if (f.required) input.required = true;
-    inputs[f.name] = input;
-    form.append(h("label", { class: f.inline ? "inline" : "" }, h("span", {}, f.label), input));
-  }
-  const actions = h("div", { class: "actions" },
-    onDelete ? h("button", { type: "button", class: "danger", onclick: () => { if (confirm("Delete this? This can't be undone.")) { dlg.close(); onDelete(); } } }, "Delete") : null,
-    h("span", { class: "spacer" }),
-    h("button", { type: "button", onclick: () => dlg.close() }, "Cancel"),
-    h("button", { type: "submit", class: "primary" }, submitLabel),
-  );
-  form.append(actions);
-  form.addEventListener("submit", (e) => {
-    if (!form.checkValidity()) return;
-    const vals = {};
-    for (const [k, el] of Object.entries(inputs)) vals[k] = el.value;
-    onSubmit(vals);
-  });
-  dlg.replaceChildren(form);
-  dlg.showModal();
-  const first = form.querySelector("input,select,textarea");
-  first?.focus();
-}
-
-const unitOptions = UNITS.map((u) => ({ value: u, label: u + "(s)" }));
-const areaOptions = () => state.areas.map((a) => ({ value: a.id, label: a.name }));
-
-// ---------- task / area actions ----------
-const viewOnly = () => toast("This phone can only look. Sign in as yourself (Settings) to make changes.");
-
-function taskForm(task, defaultAreaId) {
-  if (ro()) return viewOnly();
-  const isNew = !task;
-  openForm({
-    title: isNew ? "New task" : "Edit task",
-    fields: [
-      { name: "name", label: "Task", value: task?.name, required: true, placeholder: "e.g. Dust shelf" },
-      { name: "areaId", label: "Area", type: "select", options: areaOptions(), value: task?.areaId ?? defaultAreaId },
-      { name: "every", label: "Repeat every", type: "number", min: 1, value: task?.every ?? 1, required: true, inline: true },
-      { name: "unit", label: "Unit", type: "select", options: unitOptions, value: task?.unit ?? "week", inline: true },
-      { name: "lastDone", label: isNew ? "Last done (optional — leave empty to start today)" : "Last done", type: "date", value: task?.lastDone ?? "" },
-      { name: "notes", label: "Notes", type: "textarea", value: task?.notes ?? "" },
-    ],
-    onSubmit: (v) => {
-      const today = todayStr();
-      if (isNew) state.tasks.push(makeTask(v, today));
-      else Object.assign(task, { name: v.name.trim(), areaId: v.areaId, every: Math.max(1, Math.floor(+v.every) || 1), unit: v.unit, lastDone: v.lastDone || null, notes: v.notes });
-      commit();
-    },
-    onDelete: isNew ? null : () => { state.tasks = state.tasks.filter((t) => t.id !== task.id); commit(); },
-  });
-}
-
-// Ticking a task off asks first: the card shows as ticked and a bar at the bottom offers Cancel / Done.
-let pendingDone = null;
-function askDone(task, li) {
-  if (ro()) return viewOnly();
-  const bar = $("#confirm");
-  pendingDone?.li.classList.remove("pending");
-  pendingDone = { task, li };
-  li.classList.add("pending");
-  const close = () => { bar.classList.remove("show"); setTimeout(() => { if (!pendingDone) bar.hidden = true; }, 250); };
-  const cancel = () => { li.classList.remove("pending"); pendingDone = null; close(); };
-  bar.replaceChildren(
-    h("p", {}, "Tick off ", h("b", {}, task.name), "?"),
-    h("div", { class: "actions" },
-      h("button", { onclick: cancel }, "Cancel"),
-      h("button", { class: "primary", onclick: () => { pendingDone = null; close(); completeTask(task); } }, "Done")));
-  bar.hidden = false;
-  requestAnimationFrame(() => bar.classList.add("show"));
-  bar.querySelector(".primary").focus();
-}
-
-function completeTask(task) {
-  const prev = task.lastDone;
-  const today = todayStr();
-  Object.assign(task, markDone(task, today));
-  const entry = { id: uid(), taskId: task.id, date: today, by: R.ctx.userId };
-  state.log.push(entry);
-  commit();
-  toast(`Done: ${task.name}`, () => {
-    task.lastDone = prev;
-    state.log = state.log.filter((e) => e !== entry);
-    commit();
-  });
-}
-
-function areaForm(area) {
-  const isNew = !area;
-  const tplOpts = [{ value: "", label: "— none —" }, ...state.templates.map((t) => ({ value: t.id, label: t.name }))];
-  openForm({
-    title: isNew ? "New area" : "Rename area",
-    fields: [
-      { name: "name", label: "Name", value: area?.name, required: true, placeholder: "e.g. Bedside table" },
-      isNew && { name: "templateId", label: "Start from template", type: "select", options: tplOpts, value: "" },
-    ].filter(Boolean),
-    onSubmit: (v) => {
-      if (isNew) {
-        const a = { id: uid(), name: v.name.trim(), templateId: v.templateId || null, kind: "room" };
-        state.areas.push(a);
-        if (v.templateId) state.tasks.push(...applyTemplate(state, v.templateId, a.id, todayStr()));
-        openAreaId = a.id; tab = "areas";
-      } else area.name = v.name.trim();
-      commit();
-    },
-    onDelete: isNew ? null : () => {
-      removeArea(state, area.id);
-      openAreaId = null;
-      commit();
-    },
-  });
-}
-
-function applyTemplateForm(area) {
-  openForm({
-    title: `Add template tasks to ${area.name}`,
-    submitLabel: "Add tasks",
-    fields: [{ name: "templateId", label: "Template", type: "select", options: state.templates.map((t) => ({ value: t.id, label: t.name })) }],
-    onSubmit: (v) => { state.tasks.push(...applyTemplate(state, v.templateId, area.id, todayStr())); commit(); },
-  });
-}
-
-// ---------- views ----------
-// Picture for a task: the furniture it belongs to, or a tile in its room's floor colour.
-function taskTile(t) {
-  const where = findOnPlan(state, t.areaId);
-  if (where?.item && Object.hasOwn(ART, where.item.type)) return h("span", { class: "tile" }, artThumb(where.item.type, 36));
-  const room = where?.room;
-  return h("span", { class: `tile tone-${room ? floorTone(room, areaName(t.areaId)) : "hall"}` }, icon("home"));
-}
-
-function taskRow(t, today, { showArea = true, tile = false } = {}) {
-  const b = bucket(t, today);
-  const li = h("li", { class: `task ${b}` });
-  li.append(
-    h("button", { class: "check", "aria-label": `Tick off ${t.name}`, onclick: () => askDone(t, li) }),
-    h("button", { class: "body", onclick: () => taskForm(t) },
-      h("span", { class: "name" }, t.name),
-      h("span", { class: "meta" }, [showArea ? areaName(t.areaId) : null, freqLabel(t), dueLabel(t, today)].filter(Boolean).join(" · ")),
-    ),
-    tile ? taskTile(t) : null,
-  );
-  return li;
-}
-
-function section(title, tasks, today, opts) {
-  if (!tasks.length) return null;
-  return h("section", {}, h("h3", {}, `${title} `, h("small", {}, tasks.length)), h("ul", { class: "list" }, tasks.map((t) => taskRow(t, today, opts))));
-}
-
-function renderDue() {
-  const today = todayStr();
-  const by = { overdue: [], today: [], week: [], later: [] };
-  for (const t of state.tasks) by[bucket(t, today)].push(t);
-  for (const k in by) by[k].sort((a, b) => daysUntil(a, today) - daysUntil(b, today) || a.name.localeCompare(b.name));
-  const nothing = !by.overdue.length && !by.today.length && !by.week.length;
-  return h("div", {},
-    h("header", { class: "top" }, h("h1", {}, "Due"), ro() ? null : h("button", { class: "primary", onclick: () => taskForm(null, state.areas[0]?.id) }, "+ Task")),
-    nothing ? h("p", { class: "empty" }, "Nothing due this week. 🎉") : null,
-    section("Overdue", by.overdue, today),
-    section("Today", by.today, today),
-    section("Next 7 days", by.week, today),
-    by.later.length ? h("details", {}, h("summary", {}, `Later (${by.later.length})`), h("ul", { class: "list" }, by.later.slice(0, 60).map((t) => taskRow(t, today)))) : null,
-  );
-}
-
-function renderAreas() {
-  const today = todayStr();
-  const area = state.areas.find((a) => a.id === openAreaId);
-  if (area) {
-    const tasks = state.tasks.filter((t) => t.areaId === area.id).sort((a, b) => daysUntil(a, today) - daysUntil(b, today));
-    return h("div", {},
-      h("header", { class: "top" },
-        h("button", { onclick: () => { openAreaId = null; render(); } }, "‹ Areas"),
-        h("h1", {}, area.name),
-        ro() ? h("span") : h("button", { onclick: () => areaForm(area) }, "Edit"),
-      ),
-      ro() ? null : h("div", { class: "row" },
-        h("button", { class: "primary", onclick: () => taskForm(null, area.id) }, "+ Task"),
-        h("button", { onclick: () => applyTemplateForm(area) }, "+ From template"),
-      ),
-      tasks.length ? h("ul", { class: "list" }, tasks.map((t) => taskRow(t, today, { showArea: false }))) : h("p", { class: "empty" }, "No tasks yet."),
-    );
-  }
-  return h("div", {},
-    h("header", { class: "top" }, h("h1", {}, "Areas"), R.isAdmin() ? h("button", { class: "primary", onclick: () => areaForm(null) }, "+ Area") : null),
-    h("ul", { class: "list" }, state.areas.map((a) => {
-      const ts = state.tasks.filter((t) => t.areaId === a.id);
-      const over = ts.filter((t) => bucket(t, today) === "overdue").length;
-      return h("li", { class: "area" }, h("button", { class: "body", onclick: () => { openAreaId = a.id; render(); } },
-        h("span", { class: "name" }, a.name),
-        h("span", { class: "meta" }, `${ts.length} tasks`, over ? h("b", { class: "badge" }, `${over} overdue`) : null)));
-    })),
-  );
-}
-
-function templateEditor(tpl) {
-  const rows = tpl.tasks.map((tt) => ({ ...tt }));
-  const dlg = $("#dlg");
-  const list = h("div", { class: "tplrows" });
-  const nameInput = h("input", { value: tpl.name, required: true });
-  const drawRows = () => {
-    list.replaceChildren(...rows.map((r, i) => h("div", { class: "tplrow" },
-      h("input", { value: r.name, "aria-label": "Task name", oninput: (e) => (r.name = e.target.value) }),
-      h("input", { type: "number", min: 1, value: r.every, "aria-label": "Every", oninput: (e) => (r.every = Math.max(1, +e.target.value || 1)) }),
-      (() => { const s = h("select", { "aria-label": "Unit", onchange: (e) => (r.unit = e.target.value) }, UNITS.map((u) => h("option", { value: u }, u))); s.value = r.unit; return s; })(),
-      h("button", { type: "button", "aria-label": "Remove", onclick: () => { rows.splice(i, 1); drawRows(); } }, "✕"),
-    )));
-  };
-  drawRows();
-  const form = h("form", { method: "dialog", class: "form" },
-    h("h2", {}, "Edit template"),
-    h("label", {}, h("span", {}, "Template name"), nameInput),
-    list,
-    h("button", { type: "button", onclick: () => { rows.push({ name: "", every: 1, unit: "week" }); drawRows(); } }, "+ Add task"),
-    h("p", { class: "hint" }, "Changes affect areas you add this template to in future, not existing tasks."),
-    h("div", { class: "actions" },
-      h("button", { type: "button", class: "danger", onclick: () => { if (confirm("Delete this template? Existing tasks are kept.")) { state.templates = state.templates.filter((t) => t.id !== tpl.id); dlg.close(); commit(); } } }, "Delete"),
-      h("span", { class: "spacer" }),
-      h("button", { type: "button", onclick: () => dlg.close() }, "Cancel"),
-      h("button", { type: "submit", class: "primary" }, "Save")),
-  );
-  form.addEventListener("submit", () => {
-    tpl.name = nameInput.value.trim() || tpl.name;
-    tpl.tasks = rows.filter((r) => r.name.trim()).map((r) => ({ name: r.name.trim(), every: r.every, unit: r.unit }));
-    commit();
-  });
-  dlg.replaceChildren(form);
-  dlg.showModal();
-}
-
-function renderTemplates() {
-  return h("div", {},
-    h("header", { class: "top" }, h("h1", {}, "Templates"), h("button", { class: "primary", onclick: () => {
-      const t = { id: uid(), name: "New template", tasks: [] };
-      state.templates.push(t); saveTemplates(); templateEditor(t);
-    } }, "+ Template")),
-    h("p", { class: "hint" }, "Templates are reusable task sets. Add one to any area to create its routine."),
-    h("ul", { class: "list" }, state.templates.map((t) => h("li", { class: "area" }, h("button", { class: "body", onclick: () => templateEditor(t) },
-      h("span", { class: "name" }, t.name),
-      h("span", { class: "meta" }, t.tasks.map((x) => x.name).join(", ") || "No tasks"))))),
-  );
-}
-
-function renderSettings() {
-  return h("div", {},
-    h("header", { class: "top" }, h("h1", {}, "Settings")),
-    ...accountSection({ state, toast, reboot: () => boot(), reload: () => reloadData() }),
-    h("section", {}, h("h3", {}, "Backup"),
-      h("p", { class: "hint" }, "Everything is saved to the house database. You can also download a copy of what you can see. Keep it private: it isn't locked."),
-      h("button", { onclick: () => {
-        const a = h("a", { href: URL.createObjectURL(new Blob([exportJSON(state)], { type: "application/json" })), download: `dorset-hq-${todayStr()}.json` });
-        document.body.append(a); a.click(); a.remove();
-      } }, "Download a copy")),
-    h("p", { class: "hint" }, `${state.areas.length} areas · ${state.tasks.length} tasks · ${state.log.length} completions logged`),
-  );
-}
+D.setErrorHandler((e) => toast(`Not saved: ${e.message}`));
 
 // ---------- bottom sheet ----------
 const sheet = $("#sheet");
-let sheetContent = null; // () => nodes; redrawn on every render while open
-
-function openSheet(builder) {
-  sheetContent = builder;
-  drawSheet();
+function openSheet(title, ...nodes) {
+  sheet.replaceChildren(h("div", { class: "grabber", "aria-hidden": "true" }),
+    h("header", { class: "sheet-head" }, h("h2", {}, title), h("button", { class: "icon-btn", "aria-label": "Close", onclick: closeSheet }, icon("close"))),
+    ...nodes);
   if (!sheet.open) { sheet.showModal(); requestAnimationFrame(() => sheet.classList.add("open")); }
-  sheet.scrollTop = 0;
+  sheet.querySelector("input:not([type=checkbox]),textarea")?.focus();
 }
 function closeSheet() {
-  sheetContent = null;
   sheet.classList.remove("open");
-  setTimeout(() => { if (!sheetContent && sheet.open) sheet.close(); }, 320);
-}
-function drawSheet() {
-  const nodes = sheetContent?.();
-  if (!nodes) return closeSheet();
-  sheet.replaceChildren(h("div", { class: "grabber", "aria-hidden": "true" }), ...nodes.filter(Boolean));
+  setTimeout(() => { if (!sheet.classList.contains("open") && sheet.open) sheet.close(); }, 320);
 }
 sheet.addEventListener("click", (e) => { if (e.target === sheet) closeSheet(); });
 sheet.addEventListener("cancel", (e) => { e.preventDefault(); closeSheet(); });
 
-const sheetHead = (title, meta) => h("header", { class: "sheet-head" },
-  h("div", {}, h("h2", {}, title), meta ? h("p", { class: "meta" }, meta) : null),
-  h("button", { class: "icon-btn", "aria-label": "Close", onclick: closeSheet }, icon("close")));
+// ---------- form helpers ----------
+const field = (label, input, hint) => h("label", { class: "field" }, h("span", {}, label), input, hint ? h("small", {}, hint) : null);
+function toggle(label, hint, checked) {
+  const input = h("input", { type: "checkbox", role: "switch" });
+  input.checked = !!checked;
+  return { input, el: h("label", { class: "switch" }, h("span", {}, h("b", {}, label), hint ? h("small", {}, hint) : null), input, h("i", { "aria-hidden": "true" })) };
+}
+function form(onSubmit, ...kids) {
+  const f = h("form", { class: "form" }, ...kids);
+  f.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!f.checkValidity()) return;
+    const btn = f.querySelector("button[type=submit]");
+    if (btn) btn.disabled = true;
+    try { await onSubmit(); } catch (x) { toast(x.message || "That didn't work"); } finally { if (btn) btn.disabled = false; }
+  });
+  return f;
+}
+const actions = (...kids) => h("div", { class: "actions" }, ...kids);
+const submit = (label) => h("button", { type: "submit", class: "primary" }, label);
+const danger = (label, fn) => h("button", { type: "button", class: "danger", onclick: fn }, label);
 
-function areaSheet(areaId) {
-  const area = state.areas.find((a) => a.id === areaId);
-  if (!area) return null;
-  const today = todayStr();
-  const where = findOnPlan(state, areaId);
-  const tasks = state.tasks.filter((t) => t.areaId === areaId).sort((a, b) => daysUntil(a, today) - daysUntil(b, today));
-  let meta = "Not on the floor plan";
-  if (where?.room) meta = `Room · ${polyArea(roomWalls(where.room)).toFixed(1)} m²`;
-  if (where?.item) {
-    const room = where.level.rooms.find((r) => r.id === where.item.roomId);
-    meta = `${FURNITURE[where.item.type]?.label ?? "Furniture"}${room ? ` · in ${areaName(room.areaId)}` : ""}`;
+// ---------- Today ----------
+const myTasks = () => db().tasks.filter((t) => t.owner_id === me());
+const undoTo = new Map();   // task id -> last_done before ticking (for Undo)
+
+function tick(t) {
+  if (t.last_done === today()) {
+    if (!undoTo.has(t.id)) return toast("Already done today");
+    const prev = undoTo.get(t.id); undoTo.delete(t.id);
+    return D.change({ method: "PATCH", table: "tasks", match: { id: t.id }, body: { last_done: prev } });
   }
-  const furniture = where?.room ? where.level.items.filter((i) => i.roomId === where.room.id) : [];
-  const canRemove = area.kind === "item" || R.isAdmin();
-  return [
-    sheetHead(area.name, meta),
-    ro() ? null : h("div", { class: "row" },
-      where?.room && pv?.focus?.id !== where.room.id ? h("button", { class: "primary", onclick: () => { closeSheet(); enterRoom(where.room.id); } }, "Open room") : null,
-      h("button", { class: where?.room && pv?.focus?.id !== where.room.id ? "" : "primary", onclick: () => taskForm(null, areaId) }, "+ Task"),
-      h("button", { onclick: () => applyTemplateForm(area) }, "+ From template")),
-    tasks.length ? h("ul", { class: "list" }, tasks.map((t) => taskRow(t, today, { showArea: false }))) : h("p", { class: "empty" }, "No tasks yet."),
-    furniture.length ? h("section", {}, h("h3", {}, "In this room"), h("ul", { class: "list" }, furniture.map((it) => {
-      const c = dueCounts(state.tasks, [it.areaId], today);
-      return h("li", { class: "area" }, h("button", { class: "body", onclick: () => openSheet(() => areaSheet(it.areaId)) },
-        h("span", { class: "name" }, areaName(it.areaId)),
-        h("span", { class: "meta" }, `${state.tasks.filter((t) => t.areaId === it.areaId).length} tasks`, c.total ? h("b", { class: "badge" }, `${c.total} due`) : null)));
-    }))) : null,
-    ro() ? null : h("section", {}, h("h3", {}, "Layout"), h("div", { class: "row" },
-      h("button", { onclick: () => areaForm(area) }, "Rename"),
-      where?.item ? h("button", { onclick: () => {
-        const items = where.level.items;
-        items[items.indexOf(where.item)] = rotateItem(where.item);
-        commit();
-      } }, icon("rotate"), " Rotate") : null,
-      canRemove && h("button", { class: "danger", onclick: () => {
-        const extra = furniture.length ? ` and the ${furniture.length} pieces of furniture in it` : "";
-        if (!confirm(`Remove ${area.name}${extra}, with all their tasks? This can't be undone.`)) return;
-        removeArea(state, areaId); closeSheet(); commit();
-      } }, "Remove"))),
-  ];
+  const prev = t.last_done ?? null;
+  undoTo.set(t.id, prev);
+  D.change({ method: "PATCH", table: "tasks", match: { id: t.id }, body: { last_done: today() } });
+  toast(`Done: ${t.title}`, () => { undoTo.delete(t.id); D.change({ method: "PATCH", table: "tasks", match: { id: t.id }, body: { last_done: prev } }); });
 }
 
-// Small drawing of a furniture type, scaled to fit a square box (px).
-function artThumb(type, box = 44) {
-  const f = FURNITURE[type], sc = (box - 8) / Math.max(f.w, f.h, 0.5);
-  return svg("svg", { class: "thumb", width: box, height: box, viewBox: `0 0 ${box} ${box}`, "aria-hidden": "true" },
-    svg("g", { transform: `translate(${(box - f.w * sc) / 2} ${(box - f.h * sc) / 2}) scale(${sc})` }, ...ART[type](f.w, f.h).map(([t, a]) => svg(t, a))));
+function taskRow({ task: t, done, late }, canTick) {
+  return h("li", { class: `task ${done ? "done" : ""} ${late ? "late" : ""}` },
+    canTick ? h("button", { class: "check", "aria-pressed": String(done), "aria-label": `${done ? "Untick" : "Tick off"} ${t.title}`, onclick: () => tick(t) }, icon("check")) : h("span", { class: "check ghost", "aria-hidden": "true" }),
+    h("button", { class: "body", onclick: () => taskSheet(t) },
+      h("span", { class: "name" }, t.title),
+      h("span", { class: "meta" }, [L.freqLabel(t), L.lateLabel(late), t.shared ? "Shared" : ""].filter(Boolean).join(" · "))));
 }
 
-function furnitureLibrary() {
-  const groups = [...new Set(Object.values(FURNITURE).map((f) => f.group))];
-  return [
-    sheetHead("Add furniture", "It appears in the middle of the screen. Drag it into place, even outside the walls for built-ins."),
-    ...groups.map((g) => h("section", {}, h("h3", {}, g), h("div", { class: "lib" }, Object.entries(FURNITURE).filter(([, f]) => f.group === g).map(([type, f]) =>
-      h("button", { class: "lib-tile", onclick: () => addFurniture(type) }, artThumb(type),
-        h("span", {}, h("span", { class: "name" }, f.label), h("span", { class: "meta" }, `${f.w} × ${f.h} m${f.template ? " · with tasks" : ""}`))))))),
-  ];
-}
-
-function addFurniture(type) {
-  const f = FURNITURE[type], lv = state.plan.levels[0], [cx, cy] = pv.centre(), today = todayStr();
-  const area = { id: uid(), name: nextName(state, f.label), templateId: f.template, kind: "item" };
-  state.areas.push(area);
-  if (f.template) state.tasks.push(...applyTemplate(state, f.template, area.id, today, 1));
-  lv.items.push({ id: uid(), areaId: area.id, type, x: snap(cx - f.w / 2), y: snap(cy - f.h / 2), w: f.w, h: f.h, rot: 0, roomId: pv.focus?.id ?? roomAt(lv, [cx, cy])?.id ?? null });
-  closeSheet();
-  commit();
-  toast(`Added ${area.name}`);
-}
-
-function addRoom() {
-  const [cx, cy] = pv.centre();
-  const area = { id: uid(), name: nextName(state, "Room"), templateId: null, kind: "room" };
-  state.areas.push(area);
-  state.plan.levels[0].rooms.push({ id: uid(), areaId: area.id, pts: rectPts(snap(cx - 1.5), snap(cy - 1.5), 3, 3) });
-  commit();
-  toast(`Added ${area.name}. Drag its corners to reshape it.`);
-}
-
-// ---------- home: header, the floor plan, and what's due ----------
-let pv = null, homeEl = null, homeHead = null, planHead = null, homeTools = null, duePeek = null;
-function enterRoom(roomId) {
-  const room = state.plan.levels[0].rooms.find((r) => r.id === roomId);
-  if (room?.locked) return toast(`${room.label} is private.`);
-  pv.setEditing(false); pv.setFocus(roomId); render();
-}
-function leaveRoom() { pv.setEditing(false); pv.setFocus(null); render(); }
-
-function renderHome() {
-  if (!pv) {
-    pv = createPlanView({
-      getState: () => state, getToday: todayStr,
-      onOpen: (id) => state.areas.some((a) => a.id === id) ? openSheet(() => areaSheet(id)) : enterRoom(id),
-      onEnterRoom: enterRoom,
-      onChange: schedulePush,
-    });
-    homeHead = h("header", { class: "home-head" });
-    planHead = h("div", { class: "plan-head" });
-    homeTools = h("div", { class: "plan-tools" });
-    duePeek = h("section", { class: "due-peek" });
-    homeEl = h("div", { class: "home-page" }, homeHead, planHead, h("div", { class: "plan-wrap" }, pv.el, homeTools), duePeek);
+// What the house has on a day: guests and events, housemates' shared tasks, and (from Wednesday)
+// a nudge about unclaimed jobs.
+function houseStrip(d) {
+  if (!inHouse()) return null;
+  const chips = [];
+  for (const e of db().events.filter((e) => e.day === d)) {
+    const st = L.eventStatus(e, db().votes, activeIds());
+    if (st !== "declined") chips.push(h("button", { class: "chip", onclick: () => go("house") }, icon(e.kind === "guest" ? "guest" : "party"), e.title, st === "pending" ? " (waiting for OK)" : ""));
   }
-  pv.refresh();
-  if (needFit) { needFit = false; requestAnimationFrame(() => pv.fit()); }
-  const today = todayStr(), room = pv.focus, lv = state.plan.levels[0];
-  const ids = room ? [room.areaId, ...lv.items.filter((i) => i.roomId === room.id).map((i) => i.areaId)] : state.areas.map((a) => a.id);
-  const c = dueCounts(state.tasks, ids, today);
-  const toDue = () => { tab = "due"; render(); };
-  const chips = h("div", { class: "chips" }, ...[
-    c.today ? h("button", { class: "chip accent", onclick: toDue }, h("i", { class: "dot" }), `${c.today} due today`) : null,
-    c.overdue ? h("button", { class: "chip late", onclick: toDue }, `${c.overdue} overdue`) : null,
-    !c.total ? h("span", { class: "chip" }, "All caught up") : null,
-    room ? h("button", { class: "chip", onclick: () => openSheet(() => areaSheet(room.areaId)) }, `${polyArea(roomWalls(room)).toFixed(1)} m²`) : null,
-  ].filter(Boolean));
-  const canEdit = room ? !ro() : R.isAdmin();
-  const editBtn = !canEdit ? h("span") : h("button", { class: `pill ${pv.editing ? "primary" : ""}`, "aria-pressed": String(pv.editing), onclick: () => { pv.setEditing(!pv.editing); render(); } },
-    pv.editing ? null : icon("edit"), pv.editing ? "Done" : "Edit");
-  const hour = new Date().getHours();
-
-  if (room) {
-    homeHead.className = "home-head room";
-    homeHead.replaceChildren(
-      h("div", { class: "head-btns" },
-        h("button", { class: "round", "aria-label": "Back to the house", onclick: leaveRoom }, icon("back")),
-        editBtn),
-      h("h1", {}, areaName(room.areaId)), chips);
-    planHead.replaceChildren();
-  } else {
-    homeHead.className = "home-head";
-    homeHead.replaceChildren(
-      h("div", { class: "head-btns" }, h("span"),
-        ro() ? h("button", { class: "pill", onclick: () => { tab = "settings"; render(); } }, "View only · Sign in")
-          : h("button", { class: "round", "aria-label": "Add a task", onclick: () => taskForm(null) }, icon("plus"))),
-      h("p", { class: "eyebrow" }, new Date().toLocaleDateString("en-AU", { weekday: "long", day: "numeric", month: "long" })),
-      h("h1", {}, hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening"), chips);
-    planHead.replaceChildren(h("h2", {}, "Your home"), editBtn);
+  for (const t of db().tasks.filter((t) => t.shared && t.owner_id !== me())) {
+    if (d === today() ? L.dueDate(t) <= d && t.last_done !== d : L.occursOn(t, d)) chips.push(h("span", { class: "chip" }, icon("repeat"), `${t.title} · ${nameOf(t.owner_id)}`));
   }
-
-  homeTools.replaceChildren(...[
-    room && !pv.editing ? h("button", { class: "pill", onclick: () => openSheet(() => areaSheet(room.areaId)) }, "Chores") : null,
-    room && pv.editing ? h("button", { class: "pill", onclick: () => openSheet(() => areaSheet(room.areaId)) }, icon("room"), " Room") : null,
-    room && pv.editing ? h("button", { class: "pill primary", onclick: () => openSheet(furnitureLibrary) }, icon("sofa"), " Furniture") : null,
-    !room && pv.editing ? h("button", { class: "pill", onclick: addRoom }, icon("plus"), " Room") : null,
-    !room && pv.editing ? h("span", { class: "tool-hint" }, "Drag rooms and corners. Tap a room to rename.") : null,
-    h("button", { class: "pill icon-btn", "aria-label": room ? "Fit the room" : "Show the whole property", onclick: () => room ? pv.fit() : pv.fitWhole() }, icon("fit")),
-  ].filter(Boolean));
-
-  // The next couple of chores: due today and overdue first, for the open room or the whole house.
-  const idSet = new Set(ids);
-  const next = state.tasks.filter((t) => idSet.has(t.areaId)).sort((a, b) => daysUntil(a, today) - daysUntil(b, today));
-  const dueNow = next.filter((t) => daysUntil(t, today) <= 0);
-  const shown = (dueNow.length ? dueNow : next).slice(0, 2);
-  duePeek.replaceChildren(
-    h("div", { class: "section-head" }, h("h2", {}, dueNow.length ? "Due today" : "Coming up"),
-      h("button", { class: "link", onclick: room ? () => openSheet(() => areaSheet(room.areaId)) : toDue }, "See all")),
-    shown.length ? h("ul", { class: "list" }, shown.map((t) => taskRow(t, today, { tile: true }))) : h("p", { class: "empty" }, "Nothing to do here."));
-  return homeEl;
+  const open = unclaimed();
+  if (d === today() && open.length && L.midweek(d)) chips.push(h("button", { class: "chip accent", onclick: () => go("house") }, icon("bell"), `${open.length} house job${open.length > 1 ? "s" : ""} still free`));
+  return chips.length ? h("section", { class: "strip" }, h("h3", {}, d === today() ? "In the house today" : "In the house"), h("div", { class: "chips" }, ...chips)) : null;
 }
+
+function renderToday() {
+  const t0 = today();
+  if (day < t0) day = t0;
+  const mine = myTasks();
+  const days = Array.from({ length: 14 }, (_, i) => L.addDays(t0, i));
+  const strip = h("div", { class: "days", role: "tablist", "aria-label": "Pick a day" }, ...days.map((d) => {
+    const n = L.tasksForDay(mine, d, t0).filter((r) => !r.done).length, dt = L.parse(d);
+    return h("button", { class: `day ${d === day ? "sel" : ""}`, role: "tab", "aria-selected": String(d === day), "aria-label": longDate(d), onclick: () => { day = d; render(); } },
+      h("small", {}, d === t0 ? "Today" : dt.toLocaleDateString("en-AU", { weekday: "short" })), h("b", {}, dt.getDate()), h("i", { class: n ? "dot" : "dot off" }));
+  }));
+  const rows = L.tasksForDay(mine, day, t0);
+  const left = rows.filter((r) => !r.done).length;
+  return h("div", { class: "page" },
+    h("header", { class: "head" },
+      h("div", {}, h("p", { class: "eyebrow" }, longDate(day)), h("h1", {}, day === t0 ? "Today" : L.parse(day).toLocaleDateString("en-AU", { weekday: "long" }))),
+      h("button", { class: "round primary", "aria-label": "Add a task", onclick: () => taskSheet(null) }, icon("plus"))),
+    strip,
+    houseStrip(day),
+    h("section", {},
+      h("h3", {}, day === t0 ? (left ? `${left} to do` : rows.length ? "All done" : "Your tasks") : "Your tasks"),
+      rows.length ? h("ul", { class: "list" }, rows.map((r) => taskRow(r, day === t0)))
+        : h("div", { class: "empty" }, h("p", {}, mine.length ? "Nothing on this day." : "No tasks yet."),
+          mine.length ? null : h("button", { class: "primary", onclick: () => taskSheet(null) }, "Add your first task"))));
+}
+
+const PRESETS = [["Daily", 1, "day"], ["Weekly", 1, "week"], ["Monthly", 1, "month"], ["Yearly", 1, "year"]];
+function taskSheet(t) {
+  const isNew = !t;
+  if (t && t.owner_id !== me()) return toast(`${nameOf(t.owner_id)}'s task: only they can change it`);
+  const title = h("input", { required: true, maxlength: 120, placeholder: "e.g. Change sheets", value: t?.title ?? "", autocomplete: "off" });
+  let every = t?.every ?? 1, unit = t?.unit ?? "week";
+  const n = h("input", { type: "number", min: 1, max: 1000, required: true, value: every, "aria-label": "Every how many" });
+  const u = h("select", { "aria-label": "Unit" }, L.UNITS.map((x) => h("option", { value: x }, x + "s")));
+  u.value = unit;
+  const custom = h("div", { class: "custom" }, h("span", {}, "Every"), n, u);
+  custom.hidden = !!PRESETS.find(([, e, un]) => e === every && un === unit);
+  const chips = h("div", { class: "seg", role: "radiogroup" });
+  const drawChips = () => {
+    const preset = custom.hidden ? PRESETS.find(([, e, un]) => e === every && un === unit) : null;
+    chips.replaceChildren(...PRESETS.map(([label, e, un]) => h("button", { type: "button", role: "radio", "aria-checked": String(preset?.[0] === label),
+      onclick: () => { every = e; unit = un; n.value = e; u.value = un; custom.hidden = true; drawChips(); } }, label)),
+    h("button", { type: "button", role: "radio", "aria-checked": String(!preset), onclick: () => { custom.hidden = false; drawChips(); } }, "Custom"));
+  };
+  n.addEventListener("input", () => { every = Math.max(1, Math.floor(+n.value) || 1); });
+  u.addEventListener("change", () => { unit = u.value; });
+  drawChips();
+  const start = h("input", { type: "date", required: true, value: t?.start ?? today() });
+  const fixed = toggle("Fixed schedule", "Off: the next date counts from when you last did it.", t?.fixed);
+  const share = toggle("Share with house", "Housemates can see it (not change it).", t?.shared);
+  openSheet(isNew ? "New task" : "Edit task", form(() => {
+    const body = { title: title.value.trim(), every, unit, start: start.value, fixed: fixed.input.checked };
+    if (inHouse()) Object.assign(body, { shared: share.input.checked, household_id: share.input.checked ? hid() : null });
+    if (isNew) D.change({ method: "POST", table: "tasks", body: { id: L.uid(), ...body } });
+    else D.change({ method: "PATCH", table: "tasks", match: { id: t.id }, body });
+    closeSheet();
+  },
+  field("Task", title),
+  field("Repeats", h("div", {}, chips, custom)),
+  field(isNew ? "Starts" : "Starts / started", start),
+  fixed.el,
+  inHouse() ? share.el : null,
+  actions(isNew ? null : danger("Delete", () => { if (confirm(`Delete "${t.title}"?`)) { D.change({ method: "DELETE", table: "tasks", match: { id: t.id } }); closeSheet(); } }),
+    h("span", { class: "spacer" }), submit(isNew ? "Add task" : "Save"))));
+}
+
+// ---------- House ----------
+const thisWeek = () => L.weekStart(today());
+const claimFor = (job, w = thisWeek()) => db().claims.find((c) => c.house_task_id === job.id && c.week === w);
+const unclaimed = () => db().house_tasks.filter((j) => !claimFor(j));
+
+function jobRow(job) {
+  const w = thisWeek(), c = claimFor(job), mine = c?.user_id === me(), v = L.variantFor(job, w);
+  const status = !c ? "Nobody yet" : c.done ? `Done by ${nameOf(c.user_id)}` : mine ? "You're on it" : `${nameOf(c.user_id)} is on it`;
+  const claimKey = { house_task_id: job.id, week: w };
+  let action = null;
+  if (!c) action = h("button", { class: "primary claim", onclick: () => D.change({ method: "POST", table: "house_claims", body: { ...claimKey, household_id: hid() } }) }, "I'll do it");
+  else if (mine && !c.done) action = h("div", { class: "row tight" },
+    h("button", { class: "link", onclick: () => D.change({ method: "DELETE", table: "house_claims", match: claimKey }) }, "Drop"),
+    h("button", { class: "primary", onclick: () => { D.change({ method: "PATCH", table: "house_claims", match: claimKey, body: { done: true } }); toast(`Done: ${job.title}`, () => D.change({ method: "PATCH", table: "house_claims", match: claimKey, body: { done: false } })); } }, "Done"));
+  else if (c.done) action = h("span", { class: "done-badge", "aria-label": "Done" }, icon("check"));
+  return h("li", { class: `card job ${c ? "" : "free"} ${c?.done ? "done" : ""}` },
+    h("button", { class: "body", onclick: () => jobSheet(job) },
+      h("span", { class: "name" }, job.title), v ? h("span", { class: "variant" }, v, " this week") : null,
+      h("span", { class: "meta" }, status)),
+    action);
+}
+
+function eventRow(e) {
+  const ids = activeIds(), st = L.eventStatus(e, db().votes, ids), d = L.parse(e.day);
+  const myVote = db().votes.find((v) => v.event_id === e.id && v.user_id === me());
+  const canVote = e.kind === "event" && e.created_by !== me();
+  const yes = db().votes.filter((v) => v.event_id === e.id && v.yes && ids.includes(v.user_id) && v.user_id !== e.created_by).length + (ids.includes(e.created_by) ? 1 : 0);
+  const vote = (y) => D.change(myVote
+    ? { method: "PATCH", table: "event_votes", match: { event_id: e.id, user_id: me() }, body: { yes: y } }
+    : { method: "POST", table: "event_votes", body: { event_id: e.id, household_id: hid(), yes: y } });
+  const label = { info: "Guest", pending: "Waiting for OK", approved: "Approved", declined: "Declined" }[st];
+  return h("li", { class: `card event ${st}` },
+    h("div", { class: "date" }, h("b", {}, d.getDate()), h("small", {}, d.toLocaleDateString("en-AU", { month: "short" }))),
+    h("button", { class: "body", onclick: () => eventSheet(e) },
+      h("span", { class: "name" }, e.title),
+      h("span", { class: "meta" }, [e.kind === "guest" ? `Heads-up from ${nameOf(e.created_by)}` : `${nameOf(e.created_by)} · ${yes} of ${ids.length} said yes`, e.note].filter(Boolean).join(" · ")),
+      h("span", { class: `pill-status ${st}` }, label)),
+    canVote ? h("div", { class: "vote", role: "group", "aria-label": "Your answer" },
+      h("button", { class: myVote?.yes === true ? "primary" : "", "aria-pressed": String(myVote?.yes === true), onclick: () => vote(true) }, "Yes"),
+      h("button", { class: myVote?.yes === false ? "primary" : "", "aria-pressed": String(myVote?.yes === false), onclick: () => vote(false) }, "No")) : null);
+}
+
+function renderHouse() {
+  if (!inHouse()) return joinPage();
+  const w = thisWeek(), jobs = db().house_tasks, free = unclaimed();
+  const upcoming = db().events.filter((e) => e.day >= today()).sort((a, b) => a.day.localeCompare(b.day) || a.created_at.localeCompare(b.created_at));
+  return h("div", { class: "page" },
+    h("header", { class: "head" },
+      h("div", {}, h("p", { class: "eyebrow" }, db().household?.name || "House"), h("h1", {}, "House")),
+      h("button", { class: "round primary", "aria-label": "Add to the house", onclick: addSheet }, icon("plus"))),
+    h("section", {},
+      h("h3", {}, `This week · ${shortDate(w)} – ${shortDate(L.addDays(w, 6))}`),
+      free.length && L.midweek(today()) ? h("p", { class: "nudge" }, icon("bell"), `${free.length} job${free.length > 1 ? "s are" : " is"} still free this week. Could you take one?`) : null,
+      jobs.length ? h("ul", { class: "list" }, jobs.map(jobRow))
+        : h("div", { class: "empty" }, h("p", {}, "No house jobs yet."), h("button", { class: "primary", onclick: () => jobSheet(null) }, "Add a house job"))),
+    h("section", {},
+      h("h3", {}, "Coming up"),
+      upcoming.length ? h("ul", { class: "list" }, upcoming.map(eventRow)) : h("p", { class: "hint" }, "Nothing planned. Add a guest heads-up or an event with the + button.")));
+}
+
+function addSheet() {
+  const opt = (ic, title, text, fn) => h("button", { class: "option", onclick: fn }, icon(ic), h("span", {}, h("b", {}, title), h("small", {}, text)));
+  openSheet("Add to the house",
+    h("div", { class: "options" },
+      opt("repeat", "House job", "A weekly job anyone can claim.", () => jobSheet(null)),
+      opt("guest", "Guest heads-up", "Let the house know someone's coming.", () => eventSheet(null, "guest")),
+      opt("party", "Big event", "A party or gathering: housemates approve it.", () => eventSheet(null, "event"))));
+}
+
+function jobSheet(job) {
+  const isNew = !job;
+  const title = h("input", { required: true, maxlength: 120, placeholder: "e.g. Mow the lawn", value: job?.title ?? "", autocomplete: "off" });
+  const turns = h("input", { maxlength: 200, placeholder: "e.g. Front, Back", value: (job?.variants ?? []).join(", "), autocomplete: "off" });
+  openSheet(isNew ? "New house job" : "House job", form(() => {
+    const variants = turns.value.split(",").map((s) => s.trim()).filter(Boolean).slice(0, 8);
+    const body = { title: title.value.trim(), variants: variants.length > 1 ? variants : [] };
+    if (isNew) D.change({ method: "POST", table: "house_tasks", body: { id: L.uid(), household_id: hid(), start_week: thisWeek(), ...body } });
+    else D.change({ method: "PATCH", table: "house_tasks", match: { id: job.id }, body });
+    closeSheet();
+  },
+  field("Job", title),
+  field("Takes turns (optional)", turns, "Different each week, in this order. This week is the first one."),
+  actions(isNew ? null : danger("Delete", () => { if (confirm(`Delete "${job.title}" for everyone?`)) { D.change({ method: "DELETE", table: "house_tasks", match: { id: job.id } }); closeSheet(); } }),
+    h("span", { class: "spacer" }), submit(isNew ? "Add job" : "Save"))));
+}
+
+function eventSheet(e, kind = e?.kind) {
+  const isNew = !e, mine = e?.created_by === me();
+  if (!isNew && !mine && !isOwner()) return;
+  const guest = kind === "guest";
+  const title = h("input", { required: true, maxlength: 120, placeholder: guest ? "e.g. Sam staying Saturday night" : "e.g. Birthday party", value: e?.title ?? "", autocomplete: "off" });
+  const dayIn = h("input", { type: "date", required: true, min: today(), value: e?.day ?? today() });
+  const note = h("textarea", { rows: 2, maxlength: 500, placeholder: "Optional" });
+  note.value = e?.note ?? "";
+  if (!isNew) dayIn.disabled = true;
+  openSheet(isNew ? (guest ? "Guest heads-up" : "Big event") : e.title, form(() => {
+    if (isNew) D.change({ method: "POST", table: "events", body: { id: L.uid(), household_id: hid(), kind, title: title.value.trim(), day: dayIn.value, note: note.value.trim() } });
+    else D.change({ method: "PATCH", table: "events", match: { id: e.id }, body: { title: title.value.trim(), note: note.value.trim() } });
+    closeSheet();
+  },
+  guest ? null : h("p", { class: "hint" }, "Housemates get a request. It's approved once most of the house says yes."),
+  field(guest ? "Who's coming" : "What's happening", title),
+  field("Day", dayIn),
+  field("Note", note),
+  actions(isNew ? null : danger(guest ? "Remove" : "Cancel event", () => { if (confirm("Remove this from the calendar?")) { D.change({ method: "DELETE", table: "events", match: { id: e.id } }); closeSheet(); } }),
+    h("span", { class: "spacer" }), !isNew && !mine ? null : submit(isNew ? (guest ? "Tell the house" : "Ask the house") : "Save"))));
+}
+
+// Not in a house yet (or waiting): join with a code, or start one.
+function joinPage() {
+  const m = db().membership;
+  if (m?.status === "pending") return h("div", { class: "page" },
+    h("header", { class: "head" }, h("div", {}, h("p", { class: "eyebrow" }, db().household?.name || "House"), h("h1", {}, "House"))),
+    h("div", { class: "card pad" }, h("h2", {}, "Waiting for approval"),
+      h("p", { class: "hint" }, "You've asked to join. Once the house admin approves you, the house jobs and calendar show up here. Your own tasks and lists work in the meantime."),
+      h("button", { onclick: () => D.refresh().catch(() => {}) }, "Check again")));
+  const code = h("input", { required: true, autocomplete: "off", spellcheck: "false", placeholder: "24 letters and numbers", pattern: "[0-9a-fA-F]{24}" });
+  const name = h("input", { required: true, maxlength: 60, autocomplete: "nickname" });
+  const hname = h("input", { required: true, maxlength: 80, value: "Dorset HQ" });
+  const myName = h("input", { required: true, maxlength: 60, autocomplete: "nickname" });
+  const setName = (n) => rest("PATCH", "household_members", { query: q({ user_id: ["eq", me()] }), body: { display_name: n.trim() }, prefer: "return=minimal" });
+  return h("div", { class: "page" },
+    h("header", { class: "head" }, h("div", {}, h("h1", {}, "House"))),
+    h("div", { class: "card pad" }, h("h2", {}, "Join your house"),
+      h("p", { class: "hint" }, "Ask the house admin for an invite code. They approve you after you join."),
+      form(async () => { await rpc("join_household", { invite_code: code.value.trim().toLowerCase() }); await setName(name.value); await D.refresh(); },
+        field("Invite code", code), field("Your name", name), actions(h("span", { class: "spacer" }), submit("Join")))),
+    h("details", {}, h("summary", {}, "Starting a new house instead?"),
+      h("div", { class: "card pad" }, form(async () => { await rpc("create_household", { hname: hname.value.trim() }); await setName(myName.value); await D.refresh(); },
+        field("House name", hname), field("Your name", myName), actions(h("span", { class: "spacer" }), submit("Create the house"))))));
+}
+
+// ---------- Shop ----------
+const listItems = (id) => db().items.filter((i) => i.list_id === id);
+let addInput = null;
+
+function renderShop() {
+  const list = db().lists.find((l) => l.id === openListId);
+  if (list) return listPage(list);
+  openListId = null;
+  const lists = db().lists;
+  return h("div", { class: "page" },
+    h("header", { class: "head" }, h("div", {}, h("h1", {}, "Shop")),
+      h("button", { class: "round primary", "aria-label": "New list", onclick: () => listSheet(null) }, icon("plus"))),
+    lists.length ? h("ul", { class: "list" }, lists.map((l) => {
+      const its = listItems(l.id), left = its.filter((i) => !i.done).length;
+      return h("li", { class: "card" }, h("button", { class: "body", onclick: () => { openListId = l.id; render(); } },
+        h("span", { class: "name" }, l.name, l.shared ? h("span", { class: "tag" }, icon("shared"), "House") : null),
+        h("span", { class: "meta" }, its.length ? `${left} to get${its.length - left ? ` · ${its.length - left} got` : ""}` : "Empty")));
+    })) : h("div", { class: "empty" }, h("p", {}, "No lists yet."), h("button", { class: "primary", onclick: () => listSheet(null) }, "Make a list")));
+}
+
+function listPage(list) {
+  const its = listItems(list.id), left = its.filter((i) => !i.done), got = its.filter((i) => i.done);
+  const canEdit = list.owner_id === me();
+  if (!addInput) addInput = h("input", { placeholder: "Add an item", maxlength: 120, autocomplete: "off", enterkeyhint: "done", "aria-label": "Add an item" });
+  const add = h("form", { class: "quick-add" }, addInput, h("button", { type: "submit", class: "primary", "aria-label": "Add" }, icon("plus")));
+  add.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const name = addInput.value.trim();
+    if (!name) return;
+    addInput.value = "";
+    D.change({ method: "POST", table: "shopping_items", body: { id: L.uid(), list_id: list.id, name } });
+    addInput.focus();
+  });
+  const item = (i) => h("li", { class: `item ${i.done ? "done" : ""}` },
+    h("button", { class: "check", "aria-pressed": String(i.done), "aria-label": `${i.done ? "Untick" : "Tick"} ${i.name}`,
+      onclick: () => D.change({ method: "PATCH", table: "shopping_items", match: { id: i.id }, body: { done: !i.done } }) }, icon("check")),
+    h("span", { class: "name" }, i.name),
+    h("button", { class: "x", "aria-label": `Remove ${i.name}`, onclick: () => { D.change({ method: "DELETE", table: "shopping_items", match: { id: i.id } }); toast(`Removed ${i.name}`, () => D.change({ method: "POST", table: "shopping_items", body: { id: L.uid(), list_id: list.id, name: i.name, done: i.done } })); } }, icon("close")));
+  return h("div", { class: "page" },
+    h("header", { class: "head mid" },
+      h("button", { class: "round", "aria-label": "All lists", onclick: () => { openListId = null; render(); } }, icon("back")),
+      h("div", { class: "grow" }, h("p", { class: "eyebrow" }, list.shared ? `Shared with the house${canEdit ? "" : ` · ${nameOf(list.owner_id)}'s`}` : "Only you"), h("h1", { class: "sub" }, list.name)),
+      h("button", { class: "round", "aria-label": "List options", onclick: () => listSheet(list) }, icon("more"))),
+    add,
+    left.length ? h("ul", { class: "items" }, left.map(item)) : h("p", { class: "empty" }, its.length ? "Everything's in the trolley." : "Add what you need above."),
+    got.length ? h("section", {}, h("h3", {}, `Got · ${got.length}`), h("ul", { class: "items" }, got.map(item))) : null,
+    its.length ? h("button", { class: "wide", onclick: () => newShop(list) }, icon("repeat"), " Start a new shop from this list") : null);
+}
+
+function newShop(list) {
+  const its = listItems(list.id), newId = L.uid();
+  D.change(...copyListOps(list, its, { newId, itemIds: its.map(() => L.uid()), name: shopName(list.name, shortDate(today())) }));
+  openListId = newId; render();
+  toast("New shop started, everything unticked");
+}
+
+function listSheet(list) {
+  const isNew = !list, owner = isNew || list.owner_id === me();
+  const name = h("input", { required: true, maxlength: 80, placeholder: "e.g. Weekly shop", value: list?.name ?? "", autocomplete: "off" });
+  const share = toggle("Share with house", "Everyone in the house can add and tick items.", list?.shared);
+  openSheet(isNew ? "New list" : "List", form(() => {
+    if (isNew) {
+      const id = L.uid(), s = inHouse() && share.input.checked;
+      D.change({ method: "POST", table: "shopping_lists", body: { id, name: name.value.trim(), shared: s, household_id: s ? hid() : null } });
+      openListId = id;
+    } else {
+      const body = { name: name.value.trim() };
+      if (owner && inHouse()) Object.assign(body, { shared: share.input.checked, household_id: share.input.checked ? hid() : null });
+      D.change({ method: "PATCH", table: "shopping_lists", match: { id: list.id }, body });
+    }
+    closeSheet(); render();
+  },
+  field("Name", name),
+  owner && inHouse() ? share.el : null,
+  !isNew && listItems(list.id).length ? h("button", { type: "button", class: "wide", onclick: () => { closeSheet(); newShop(list); } }, icon("repeat"), " Start a new shop from this list") : null,
+  actions(!isNew && (owner || (list.owner_id === null && isOwner())) ? danger("Delete list", () => {
+    if (confirm(`Delete "${list.name}" and its items?`)) { D.change({ method: "DELETE", table: "shopping_lists", match: { id: list.id } }); openListId = null; closeSheet(); render(); }
+  }) : null, h("span", { class: "spacer" }), submit(isNew ? "Make list" : "Save"))));
+}
+
+// ---------- Me ----------
+function renderMe() {
+  const m = db().membership;
+  const name = h("input", { required: true, maxlength: 60, value: m?.display_name ?? "", autocomplete: "nickname" });
+  const online = async (fn, ok) => { try { await fn(); if (ok) toast(ok); } catch (e) { toast(isOffline(e) ? "You're offline. Try again with signal." : e.message); } await D.refresh().catch(() => {}); };
+  const members = db().members, pend = members.filter((x) => x.status === "pending"), act = members.filter((x) => x.status === "active");
+  const invites = db().invites.filter((i) => !i.used_at && new Date(i.expires_at) > new Date());
+  const drop = (uid) => rest("DELETE", "household_members", { query: q({ household_id: ["eq", hid()], user_id: ["eq", uid] }) });
+  const remove = (x) => { if (confirm(`Remove ${x.display_name || "this housemate"} from the house?\n\nThey keep their account and their private tasks and lists, but lose access to everything in the house. Things they shared stay, marked "former member".`)) online(() => drop(x.user_id), "Removed"); };
+  return h("div", { class: "page" },
+    h("header", { class: "head" }, h("div", {}, h("p", { class: "eyebrow" }, user()?.email ?? ""), h("h1", {}, m?.display_name || "Me"))),
+    m ? h("section", {}, h("h3", {}, "Profile"),
+      h("div", { class: "card pad" }, form(() => online(() => rest("PATCH", "household_members", { query: q({ user_id: ["eq", me()] }), body: { display_name: name.value.trim() }, prefer: "return=minimal" }), "Name saved"),
+        field("Your name", name, "What housemates see."), actions(h("span", { class: "spacer" }), submit("Save"))))) : null,
+    inHouse() ? h("section", {}, h("h3", {}, db().household?.name || "House"),
+      pend.length && isOwner() ? h("ul", { class: "list" }, pend.map((x) => h("li", { class: "card person" },
+        h("div", { class: "grow" }, h("b", {}, x.display_name || "New housemate"), h("p", { class: "meta" }, "Wants to join")),
+        h("button", { onclick: () => online(() => drop(x.user_id), "Turned down") }, "Decline"),
+        h("button", { class: "primary", onclick: () => online(() => rpc("approve_member", { hid: hid(), uid: x.user_id }), "Approved") }, "Approve")))) : null,
+      h("ul", { class: "list" }, act.map((x) => h("li", { class: "card person" },
+        h("div", { class: "grow" }, h("b", {}, x.user_id === me() ? `${x.display_name || "You"} (you)` : x.display_name || "Housemate"), h("p", { class: "meta" }, x.role === "owner" ? "Admin" : "Housemate")),
+        isOwner() && x.role !== "owner" ? h("button", { class: "link danger", onclick: () => remove(x) }, "Remove") : null))),
+      isOwner() ? h("div", { class: "card pad" }, h("b", {}, "Invite someone"),
+        h("p", { class: "hint" }, "You make their account in Supabase (sign-ups are off), then give them a code. It works once, for 7 days, and you approve them after they join."),
+        ...invites.map((i) => h("div", { class: "code" }, h("code", {}, i.code), h("small", {}, `until ${shortDate(i.expires_at.slice(0, 10))}`),
+          h("button", { onclick: async () => { try { await navigator.clipboard.writeText(i.code); toast("Copied"); } catch { toast("Couldn't copy"); } } }, "Copy"))),
+        h("button", { onclick: () => online(() => rest("POST", "invites", { body: { household_id: hid(), expires_at: new Date(Date.now() + 7 * 864e5).toISOString() }, prefer: "return=minimal" }), "Invite code made") }, "Make an invite code")) : null,
+      !isOwner() ? h("button", { class: "link danger", onclick: () => { if (confirm("Leave the house? You keep your private tasks and lists. Things you shared stay with the house.")) online(() => drop(me()), "You left the house"); } }, "Leave the house") : null)
+      : h("section", {}, h("h3", {}, "House"), h("div", { class: "card pad" }, h("p", { class: "hint" }, m ? "Waiting for the admin to approve you." : "You're not in a house yet."), h("button", { onclick: () => go("house") }, m ? "See status" : "Join a house"))),
+    h("section", {}, h("h3", {}, "Privacy"),
+      h("div", { class: "card pad prose" },
+        h("p", {}, h("b", {}, "Mine"), " is only you. ", h("b", {}, "House"), " is everyone approved in your house. Nothing is shared unless you switch it on."),
+        h("p", {}, "This is enforced by the database's access rules, not by encryption. Whoever runs the database could technically read the raw data."))),
+    h("section", {}, h("h3", {}, "Your data"),
+      h("div", { class: "row" },
+        h("button", { onclick: download }, icon("download"), " Download my data"),
+        h("button", { onclick: async () => {
+          if (D.pending() && !confirm(`${D.pending()} change(s) haven't reached the database yet and will be lost. Sign out anyway?`)) return;
+          await signOut(); D.clear(); tab = "today"; render();
+        } }, "Sign out")),
+      h("p", { class: "hint" }, syncLine())));
+}
+
+function syncLine() {
+  const n = D.pending();
+  if (n) return D.status.offline ? `${n} change${n > 1 ? "s" : ""} waiting for signal` : "Saving…";
+  return D.status.offline ? "Offline: showing what was saved last" : "Everything is saved";
+}
+
+function download() {
+  const mine = { tasks: db().tasks.filter((t) => t.owner_id === me()), lists: db().lists.filter((l) => l.owner_id === me()) };
+  mine.items = db().items.filter((i) => mine.lists.some((l) => l.id === i.list_id));
+  const blob = new Blob([JSON.stringify({ app: "dorset-hq", exported: new Date().toISOString(), ...mine }, null, 2)], { type: "application/json" });
+  const a = h("a", { href: URL.createObjectURL(blob), download: `dorset-hq-my-data-${today()}.json` });
+  document.body.append(a); a.click(); a.remove();
+}
+
+// ---------- sign in ----------
+function signInPage() {
+  const email = h("input", { type: "email", required: true, autocomplete: "username" });
+  const pw = h("input", { type: "password", required: true, autocomplete: "current-password" });
+  return h("div", { class: "page gate" },
+    h("p", { class: "eyebrow" }, "Dorset HQ"),
+    h("h1", {}, "Welcome home"),
+    h("div", { class: "card pad" }, form(async () => { await signIn(email.value, pw.value); D.clear(); tab = "today"; render(); await sync(); },
+      field("Email", email), field("Password", pw), actions(h("span", { class: "spacer" }), submit("Sign in")))),
+    h("p", { class: "hint center" }, "Accounts are made by the house admin. Ask them for yours."));
+}
+
+// ---------- shell ----------
+function go(t) { tab = t; if (sheet.open) closeSheet(); render(); window.scrollTo(0, 0); }
 
 function render() {
-  document.body.classList.toggle("gated", status !== "ready");
-  if (status !== "ready") {
-    document.body.classList.remove("home");
-    if (status === "loading") return view.replaceChildren(h("p", { class: "empty gate-loading" }, "Opening Dorset HQ…"));
-    if (status === "error") return view.replaceChildren(h("div", { class: "gate" }, h("p", { class: "form-error" }, `Couldn't load the house: ${gateMsg}`),
-      h("div", { class: "row" }, h("button", { class: "primary", onclick: () => boot() }, "Try again"),
-        h("button", { onclick: async () => { await R.signOutAll(); boot(); } }, "Sign out"))));
-    return view.replaceChildren(gate(status, { onDone: () => boot(), message: gateMsg }));
-  }
-  const fn = { home: renderHome, due: renderDue, areas: renderAreas, templates: renderTemplates, settings: renderSettings }[tab];
-  document.body.classList.toggle("home", tab === "home");
-  view.replaceChildren(fn());
+  const signedIn = !!user();
+  document.body.classList.toggle("gated", !signedIn || !D.status.loaded);
+  if (!signedIn) return view.replaceChildren(signInPage());
+  if (!D.status.loaded) return view.replaceChildren(h("p", { class: "empty loading" }, D.status.offline ? "You're offline and nothing is saved on this phone yet." : "Opening…"));
+  const typing = document.activeElement === addInput;
+  view.replaceChildren({ today: renderToday, house: renderHouse, shop: renderShop, me: renderMe }[tab]());
+  if (typing && addInput.isConnected) addInput.focus();
   document.querySelectorAll("nav button").forEach((b) => b.setAttribute("aria-current", b.dataset.tab === tab ? "page" : "false"));
-  if (sheetContent) drawSheet();
+  $("nav [data-tab=me]").classList.toggle("has-badge", isOwner() && db().members.some((m) => m.status === "pending"));
+  $("nav [data-tab=house]").classList.toggle("has-badge", inHouse() && db().events.some((e) => e.kind === "event" && e.created_by !== me() && e.day >= today()
+    && !db().votes.some((v) => v.event_id === e.id && v.user_id === me()) && L.eventStatus(e, db().votes, activeIds()) === "pending"));
 }
 
 document.querySelectorAll("nav button").forEach((b) => {
   b.prepend(icon(b.dataset.tab));
   b.lastChild.replaceWith(h("span", {}, b.lastChild.textContent));
-  b.addEventListener("click", () => { if (sheetContent) closeSheet(); tab = b.dataset.tab; openAreaId = null; render(); });
-});
-$("#dlg").addEventListener("click", (e) => { if (e.target.id === "dlg") e.target.close(); });
-// Coming back to the app: fetch what others changed (unless something is still being saved), and
-// refresh "today" after midnight.
-document.addEventListener("visibilitychange", () => {
-  if (document.hidden || status !== "ready") return;
-  if (saved === edits && !pushing && Date.now() - loadedAt > 30000) reloadData().catch(() => render());
-  else render();
+  b.addEventListener("click", () => go(b.dataset.tab));
 });
 
-boot();
+D.onChange(render);
+async function sync() {
+  if (!user()) return render();
+  try { await D.flush(); await D.refresh(); }
+  catch (e) { if (e.status === 401) { await signOut(); D.clear(); } else toast(e.message); }
+  render();
+}
+addEventListener("online", sync);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) sync(); });
+setInterval(() => { if (!document.hidden) sync(); }, 60000);
+
+D.openCache();
+render();
+sync();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(() => {});

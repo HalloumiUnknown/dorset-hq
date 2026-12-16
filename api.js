@@ -1,17 +1,17 @@
-// A small Supabase client of our own (no third-party library): password sign-in, token refresh and
-// REST calls. Two sessions can be kept at once: "house" (the shared viewing login) and "me".
+// A small Supabase client of our own (no third-party library): password sign-in, token refresh,
+// REST and RPC calls. Talks only to the one project in config.js (the page's CSP enforces that too).
 import { SUPABASE_URL, SUPABASE_KEY } from "./config.js";
 
-const KEY = { house: "dorsethq.auth.house", me: "dorsethq.auth.me" };
-const sessions = { house: read("house"), me: read("me") };
+const KEY = "dorsethq.auth";
+let sess = read();
 
-function read(kind) {
-  try { const s = JSON.parse(localStorage.getItem(KEY[kind])); return s?.access_token && s?.refresh_token ? s : null; } catch { return null; }
+function read() {
+  try { const s = JSON.parse(localStorage.getItem(KEY)); return s?.access_token && s?.refresh_token ? s : null; } catch { return null; }
 }
-function write(kind, s) {
-  sessions[kind] = s;
-  if (s) localStorage.setItem(KEY[kind], JSON.stringify(s));
-  else localStorage.removeItem(KEY[kind]);
+function write(s) {
+  sess = s;
+  if (s) localStorage.setItem(KEY, JSON.stringify(s));
+  else localStorage.removeItem(KEY);
 }
 
 export class ApiError extends Error {
@@ -37,50 +37,47 @@ async function call(path, { method = "GET", token, body, headers = {} } = {}) {
   return data;
 }
 
-function keep(kind, d) {
-  const s = { access_token: d.access_token, refresh_token: d.refresh_token, expires_at: d.expires_at ?? Math.floor(Date.now() / 1000) + (d.expires_in ?? 3600), user: { id: d.user?.id, email: d.user?.email } };
-  write(kind, s);
-  return s;
+function keep(d) {
+  write({ access_token: d.access_token, refresh_token: d.refresh_token,
+    expires_at: d.expires_at ?? Math.floor(Date.now() / 1000) + (d.expires_in ?? 3600),
+    user: { id: d.user?.id ?? sess?.user?.id, email: d.user?.email ?? sess?.user?.email } });
+  return sess;
 }
 
-export const session = (kind) => sessions[kind];
+export const user = () => sess?.user ?? null;
 
-export async function signIn(kind, email, password) {
+export async function signIn(email, password) {
   try {
-    return keep(kind, await call("/auth/v1/token?grant_type=password", { method: "POST", body: { email, password } }));
+    return keep(await call("/auth/v1/token?grant_type=password", { method: "POST", body: { email: email.trim(), password } }));
   } catch (e) {
     if (e instanceof ApiError && e.status === 400) throw new ApiError("Wrong email or password.", 400, e.code);
     throw e;
   }
 }
 
-// Signs out this device only (scope=local), never every phone using the same login.
-export async function signOut(kind) {
-  const s = sessions[kind];
-  write(kind, null);
+// Signs out this device only.
+export async function signOut() {
+  const s = sess;
+  write(null);
   if (s) { try { await call("/auth/v1/logout?scope=local", { method: "POST", token: s.access_token }); } catch {} }
 }
 
-let refreshing = {};
-async function token(kind) {
-  const s = sessions[kind];
-  if (!s) throw new ApiError("Not signed in", 401);
-  if (s.expires_at - 60 > Date.now() / 1000) return s.access_token;
-  refreshing[kind] ??= call("/auth/v1/token?grant_type=refresh_token", { method: "POST", body: { refresh_token: s.refresh_token } })
-    .then((d) => keep(kind, d).access_token)
-    .catch((e) => { if (e instanceof ApiError) write(kind, null); throw e; })
-    .finally(() => { delete refreshing[kind]; });
-  return refreshing[kind];
+let refreshing = null;
+async function token() {
+  if (!sess) throw new ApiError("Not signed in", 401);
+  if (sess.expires_at - 60 > Date.now() / 1000) return sess.access_token;
+  refreshing ??= call("/auth/v1/token?grant_type=refresh_token", { method: "POST", body: { refresh_token: sess.refresh_token } })
+    .then((d) => keep(d).access_token)
+    .catch((e) => { if (e instanceof ApiError) write(null); throw e; })
+    .finally(() => { refreshing = null; });
+  return refreshing;
 }
 
-// REST on the database. `query` is a PostgREST query string (filters are built by the caller with q()).
-export async function rest(kind, method, table, { query = "", body, prefer } = {}) {
-  const t = await token(kind);
-  return call(`/rest/v1/${table}${query ? "?" + query : ""}`, { method, token: t, body, headers: prefer ? { Prefer: prefer } : {} });
+export async function rest(method, table, { query = "", body, prefer } = {}) {
+  return call(`/rest/v1/${table}${query ? "?" + query : ""}`, { method, token: await token(), body, headers: prefer ? { Prefer: prefer } : {} });
 }
-export async function rpc(kind, fn, args = {}) {
-  const t = await token(kind);
-  return call(`/rest/v1/rpc/${fn}`, { method: "POST", token: t, body: args });
+export async function rpc(fn, args = {}) {
+  return call(`/rest/v1/rpc/${fn}`, { method: "POST", token: await token(), body: args });
 }
 
 // Build a PostgREST query string; values are URL-encoded. q({ select: "*", id: ["eq", x] })

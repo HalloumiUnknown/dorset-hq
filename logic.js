@@ -1,128 +1,111 @@
-// Pure logic: dates, recurrence, templates, seed data. No DOM access, so it is unit-testable.
+// Pure logic: dates, repeating tasks, the house week, alternating jobs and event approval.
+// No DOM and no network, so it is unit-tested and portable to a future phone app.
 
 export const UNITS = ["day", "week", "month", "year"];
 
 export const uid = () =>
-  (globalThis.crypto?.randomUUID?.() ?? "id-" + Math.random().toString(36).slice(2) + Date.now().toString(36));
+  globalThis.crypto?.randomUUID?.() ?? "10000000-1000-4000-8000-100000000000".replace(/[018]/g, (c) => (c ^ (Math.random() * 16 >> c / 4)).toString(16));
 
+// ---------- dates (YYYY-MM-DD strings, local time) ----------
 const pad = (n) => String(n).padStart(2, "0");
 export const fmt = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 export const todayStr = (d = new Date()) => fmt(d);
-export const parse = (s) => {
-  const [y, m, d] = s.split("-").map(Number);
-  return new Date(y, m - 1, d);
-};
+export const parse = (s) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
+export const addDays = (s, n) => { const d = parse(s); d.setDate(d.getDate() + n); return fmt(d); };
+export const daysBetween = (a, b) => Math.round((parse(b) - parse(a)) / 864e5);
 
-// Add n units to a YYYY-MM-DD string. Month/year additions clamp (31 Jan + 1 month = 28/29 Feb).
+// Add n units. Months and years clamp to the month's end (31 Jan + 1 month = 28/29 Feb).
 export function addInterval(s, n, unit) {
-  const d = parse(s);
-  if (unit === "day") d.setDate(d.getDate() + n);
-  else if (unit === "week") d.setDate(d.getDate() + 7 * n);
-  else {
-    const months = unit === "year" ? 12 * n : n;
-    const day = d.getDate();
-    d.setDate(1);
-    d.setMonth(d.getMonth() + months);
-    const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
-    d.setDate(Math.min(day, last));
-  }
+  if (unit === "day") return addDays(s, n);
+  if (unit === "week") return addDays(s, 7 * n);
+  const d = parse(s), day = d.getDate(), months = unit === "year" ? 12 * n : n;
+  d.setDate(1);
+  d.setMonth(d.getMonth() + months);
+  d.setDate(Math.min(day, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate()));
   return fmt(d);
 }
 
-export const daysBetween = (a, b) => Math.round((parse(b) - parse(a)) / 86400000);
+// The house week starts on Monday.
+export function weekStart(s) { const d = parse(s); return addDays(s, -((d.getDay() + 6) % 7)); }
+export const weeksBetween = (a, b) => Math.round(daysBetween(weekStart(a), weekStart(b)) / 7);
 
-// Due date comes from "last done", not a fixed calendar slot.
-export const dueDate = (t) => (t.lastDone ? addInterval(t.lastDone, t.every, t.unit) : t.start);
-
-export const daysUntil = (t, today) => daysBetween(today, dueDate(t));
-
-export function bucket(t, today) {
-  const n = daysUntil(t, today);
-  if (n < 0) return "overdue";
-  if (n === 0) return "today";
-  if (n <= 7) return "week";
-  return "later";
+// ---------- personal tasks ----------
+// task: { every, unit, fixed, start, last_done }.
+// Not fixed: the next date counts from when it was last done. Fixed: a set schedule from start
+// (occurrence k is start + k intervals, counted from start so months don't drift).
+export function dueDate(t) {
+  if (!t.fixed) return t.last_done ? addInterval(t.last_done, t.every, t.unit) : t.start;
+  if (!t.last_done || t.last_done < t.start) return t.start;
+  let k = 0, d = t.start;
+  while (d <= t.last_done && k < 5000) d = addInterval(t.start, ++k * t.every, t.unit);
+  return d;
 }
 
-export function dueLabel(t, today) {
-  const n = daysUntil(t, today);
-  if (n < -1) return `${-n} days overdue`;
-  if (n === -1) return "1 day overdue";
-  if (n === 0) return "Due today";
-  if (n === 1) return "Due tomorrow";
-  if (n <= 14) return `Due in ${n} days`;
-  return `Due ${dueDate(t)}`;
+// Does the task fall on `day` (on or after its next due date)?
+export function occursOn(t, day) {
+  let d = dueDate(t);
+  if (day < d) return false;
+  if (!t.fixed) {
+    const base = d;
+    for (let k = 1; d < day && k < 5000; k++) d = addInterval(base, k * t.every, t.unit);
+    return d === day;
+  }
+  for (let k = 0; d < day && k < 5000; k++) d = addInterval(t.start, k * t.every, t.unit);
+  return d === day;
+}
+
+// What the Today list shows for a day: due or overdue (on today), done today, or falling on a later day.
+export function tasksForDay(tasks, day, today) {
+  const isToday = day === today;
+  const rows = [];
+  for (const t of tasks) {
+    if (isToday && t.last_done === today) rows.push({ task: t, done: true, late: 0 });
+    else if (isToday && dueDate(t) <= today) rows.push({ task: t, done: false, late: daysBetween(dueDate(t), today) });
+    else if (!isToday && occursOn(t, day)) rows.push({ task: t, done: false, late: 0 });
+  }
+  return rows.sort((a, b) => a.done - b.done || b.late - a.late || a.task.title.localeCompare(b.task.title));
 }
 
 export function freqLabel(t) {
-  if (t.every === 1) return { day: "Daily", week: "Weekly", month: "Monthly", year: "Yearly" }[t.unit];
-  return `Every ${t.every} ${t.unit}s`;
+  const n = t.every;
+  const simple = { day: "Daily", week: "Weekly", month: "Monthly", year: "Yearly" };
+  const base = n === 1 ? simple[t.unit] : `Every ${n} ${t.unit}s`;
+  return t.fixed ? `${base} · fixed` : base;
 }
 
-const unitDays = { day: 1, week: 7, month: 30, year: 365 };
+export const lateLabel = (n) => (n <= 0 ? "" : n === 1 ? "1 day late" : `${n} days late`);
 
-export function makeTask({ areaId, name, every = 1, unit = "week", lastDone = null, start, notes = "", minutes = null }, today) {
-  return {
-    id: uid(),
-    areaId,
-    name: name.trim(),
-    every: Math.max(1, Math.floor(Number(every)) || 1),
-    unit: UNITS.includes(unit) ? unit : "week",
-    lastDone: lastDone || null,
-    start: start || today,
-    notes,
-    minutes: minutes ? Number(minutes) : null,
-  };
+// ---------- house jobs ----------
+// variants alternate each week, counted from the job's start_week.
+export function variantFor(job, week) {
+  const v = job.variants ?? [];
+  if (!v.length) return null;
+  const i = ((weeksBetween(job.start_week, week) % v.length) + v.length) % v.length;
+  return v[i];
+}
+export const jobLabel = (job, week) => { const v = variantFor(job, week); return v ? `${job.title}: ${v}` : job.title; };
+
+// "Mow lawn: Front, Back" → { title: "Mow lawn", variants: ["Front", "Back"] }
+export function parseJob(text) {
+  const i = text.indexOf(":");
+  if (i < 0) return { title: text.trim(), variants: [] };
+  const variants = text.slice(i + 1).split(",").map((s) => s.trim()).filter(Boolean).slice(0, 8);
+  return { title: text.slice(0, i).trim(), variants: variants.length > 1 ? variants : [] };
 }
 
-export function applyTemplate(state, templateId, areaId, today, stagger = 0) {
-  const tpl = state.templates.find((t) => t.id === templateId);
-  if (!tpl) return [];
-  return tpl.tasks.map((tt, i) => {
-    const days = tt.every * unitDays[tt.unit];
-    const offset = stagger ? (i * 5 + stagger) % Math.max(1, Math.min(days, 28)) : 0;
-    return makeTask({ areaId, name: tt.name, every: tt.every, unit: tt.unit, start: addInterval(today, offset, "day") }, today);
-  });
-}
+// Show the reminder from Wednesday when jobs are still unclaimed.
+export const midweek = (day) => (parse(day).getDay() + 6) % 7 >= 2;
 
-export function markDone(task, date) {
-  return { ...task, lastDone: date };
-}
-
-// ---- seed data: Joseph's room ----
-const T = (name, every, unit) => ({ name, every, unit });
-
-export function seedTemplates() {
-  return [
-    { id: "tpl-shelf", name: "Shelf", tasks: [T("Dust shelf & items", 1, "week"), T("Wipe shelf surface", 1, "month"), T("Declutter shelf", 1, "year")] },
-    { id: "tpl-drawer", name: "Drawer", tasks: [T("Tidy drawer", 1, "month"), T("Empty, wipe & reorganise", 1, "year")] },
-    { id: "tpl-desk", name: "Desk", tasks: [
-      T("Clear & wipe desk surface", 1, "week"), T("Dust monitor, keyboard & cables", 1, "week"),
-      T("Deep clean keyboard & mouse", 3, "month"), T("Cable management check", 6, "month"), T("Declutter desk drawers/items", 1, "year") ] },
-    { id: "tpl-bed", name: "Bed", tasks: [
-      T("Change sheets", 1, "week"), T("Wash pillow protectors", 1, "month"), T("Wash pillows & mattress protector", 3, "month"),
-      T("Vacuum mattress", 3, "month"), T("Rotate/flip mattress", 6, "month"), T("Wash doona/quilt", 6, "month"), T("Vacuum under bed", 1, "month") ] },
-    { id: "tpl-wardrobe", name: "Wardrobe", tasks: [
-      T("Tidy wardrobe & put away clothes", 1, "week"), T("Wipe shelves & rails", 3, "month"),
-      T("Declutter clothes (donate/bin)", 6, "month"), T("Seasonal clothes swap", 6, "month") ] },
-    { id: "tpl-room", name: "Room (general)", tasks: [
-      T("Vacuum/mop floor", 1, "week"), T("Empty bin", 1, "week"), T("Wipe light switches & door handle", 1, "month"),
-      T("Dust skirting boards & vents", 1, "month"), T("Wash windows & tracks", 3, "month"), T("Wash curtains/blinds", 6, "month"),
-      T("Wipe ceiling fan/air conditioner filter", 3, "month"), T("Deep clean room (move furniture)", 1, "year") ] },
-  ];
-}
-
-export function seedState(today = todayStr()) {
-  const templates = seedTemplates();
-  const mk = (name, tpl) => ({ id: uid(), name, templateId: tpl });
-  const areas = [
-    mk("Room (general)", "tpl-room"), mk("Desk", "tpl-desk"), mk("Queen bed", "tpl-bed"), mk("Wardrobe", "tpl-wardrobe"),
-    mk("Shelf 1", "tpl-shelf"), mk("Shelf 2", "tpl-shelf"), mk("Shelf 3", "tpl-shelf"), mk("Shelf 4", "tpl-shelf"),
-    mk("Cabinet drawer 1", "tpl-drawer"), mk("Cabinet drawer 2", "tpl-drawer"), mk("Cabinet drawer 3", "tpl-drawer"), mk("Cabinet drawer 4", "tpl-drawer"),
-  ];
-  const state = { version: 1, areas, templates, tasks: [], log: [] };
-  areas.forEach((a, i) => {
-    state.tasks.push(...applyTemplate(state, a.templateId, a.id, today, i + 1));
-  });
-  return state;
+// ---------- events ----------
+// Mirrors public.status() in the database: approved once more than half the current members say
+// yes (the organiser counts as yes); declined once half or more say no. Guests are 'info'.
+export function eventStatus(ev, votes, memberIds) {
+  if (ev.kind === "guest") return "info";
+  const members = new Set(memberIds);
+  const vs = votes.filter((v) => v.event_id === ev.id && members.has(v.user_id) && v.user_id !== ev.created_by);
+  const yes = vs.filter((v) => v.yes).length + (members.has(ev.created_by) ? 1 : 0);
+  const no = vs.filter((v) => !v.yes).length;
+  if (yes * 2 > members.size) return "approved";
+  if (no * 2 >= members.size) return "declined";
+  return "pending";
 }

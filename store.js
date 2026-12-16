@@ -1,55 +1,65 @@
-// Local-first storage. All persistence goes through this module so a Supabase
-// backend can replace it later without touching the UI.
-import { seedState } from "./logic.js";
-import { ensurePlan, validPlan } from "./plan.js";
+// The app's copy of the data, and how a change is applied to it. Pure (no network, no DOM), so the
+// same change can be applied straight away on the phone and sent to the database later, even
+// after time offline. Rows look exactly like the database's.
 
-const KEY = "dorsethq.v1";
-const OLD_KEY = "homebase.v1"; // pre-rename key, migrated on first load
+export const emptyDb = () => ({
+  me: null, membership: null, household: null, members: [], invites: [],
+  tasks: [], house_tasks: [], claims: [], events: [], votes: [], lists: [], items: [],
+});
 
-export function load() {
-  try {
-    const raw = localStorage.getItem(KEY) ?? localStorage.getItem(OLD_KEY);
-    if (raw) {
-      const s = JSON.parse(raw);
-      if (s && Array.isArray(s.areas) && Array.isArray(s.tasks) && Array.isArray(s.templates)) {
-        s.log ||= [];
-        if (ensurePlan(s)) save(s);
-        return s;
-      }
+// Database table -> key in db, and each table's primary key.
+export const KEYOF = {
+  tasks: "tasks", house_tasks: "house_tasks", house_claims: "claims", events: "events", event_votes: "votes",
+  shopping_lists: "lists", shopping_items: "items",
+};
+const PK = { house_claims: ["house_task_id", "week"], event_votes: ["event_id", "user_id"] };
+// What the database fills in for a new row (owner and author are always the signed-in person).
+const DEFAULTS = {
+  tasks: (me) => ({ owner_id: me, household_id: null, shared: false, fixed: false, every: 1, unit: "week", last_done: null }),
+  house_tasks: (me) => ({ created_by: me, variants: [] }),
+  house_claims: (me) => ({ user_id: me, done: false }),
+  events: (me) => ({ created_by: me, note: "" }),
+  event_votes: (me) => ({ user_id: me }),
+  shopping_lists: (me) => ({ owner_id: me, household_id: null, shared: false }),
+  shopping_items: (me) => ({ added_by: me, done: false }),
+};
+// Removing a row removes what belongs to it (the database does the same with ON DELETE CASCADE).
+const CASCADE = {
+  shopping_lists: [["items", "list_id"]],
+  house_tasks: [["claims", "house_task_id"]],
+  events: [["votes", "event_id"]],
+};
+
+const keyOf = (table, row) => (PK[table] ?? ["id"]).map((k) => row[k]).join("|");
+
+// op: { method: "POST" | "PATCH" | "DELETE", table, body?, match? }
+export function applyOp(db, op, me, now = new Date().toISOString()) {
+  const key = KEYOF[op.table];
+  if (!key) return;
+  const match = (r) => Object.entries(op.match ?? {}).every(([k, v]) => r[k] === v);
+  if (op.method === "POST") {
+    const row = { ...DEFAULTS[op.table]?.(me), created_at: now, ...op.body };
+    const k = keyOf(op.table, row);
+    if (!db[key].some((r) => keyOf(op.table, r) === k)) db[key].push(row);
+  } else if (op.method === "PATCH") {
+    for (const r of db[key]) if (match(r)) Object.assign(r, op.body);
+  } else if (op.method === "DELETE") {
+    const gone = db[key].filter(match);
+    db[key] = db[key].filter((r) => !match(r));
+    for (const [child, fk] of CASCADE[op.table] ?? []) {
+      const ids = new Set(gone.map((r) => r.id));
+      db[child] = db[child].filter((r) => !ids.has(r[fk]));
     }
-  } catch (e) {
-    console.warn("load failed", e);
-  }
-  const s = seedState();
-  ensurePlan(s);
-  save(s);
-  return s;
-}
-
-export function save(state) {
-  try {
-    localStorage.setItem(KEY, JSON.stringify(state));
-  } catch (e) {
-    console.warn("save failed", e);
   }
 }
 
-export function exportJSON(state) {
-  return JSON.stringify({ app: "dorset-hq", exportedAt: new Date().toISOString(), data: state }, null, 2);
+// "Start a new shop from this list": the same items, all unticked, in a new list.
+export function copyListOps(list, items, { newId, itemIds, name }) {
+  return [
+    { method: "POST", table: "shopping_lists", body: { id: newId, name, shared: list.shared, household_id: list.shared ? list.household_id : null } },
+    ...items.map((it, i) => ({ method: "POST", table: "shopping_items", body: { id: itemIds[i], list_id: newId, name: it.name, done: false } })),
+  ];
 }
 
-// Validates shape before accepting an import so a bad file can't corrupt state.
-export function parseImport(text) {
-  const obj = JSON.parse(text);
-  const d = obj?.data ?? obj;
-  const ok =
-    d && Array.isArray(d.areas) && Array.isArray(d.tasks) && Array.isArray(d.templates) &&
-    d.areas.every((a) => typeof a.id === "string" && typeof a.name === "string") &&
-    d.tasks.every((t) => typeof t.id === "string" && typeof t.name === "string" && Number.isFinite(t.every) && typeof t.unit === "string");
-  if (!ok) throw new Error("This file doesn't look like a Dorset HQ export.");
-  d.log ||= [];
-  d.version = 1;
-  if (!validPlan(d.plan)) delete d.plan;
-  ensurePlan(d);
-  return d;
-}
+// Name for a copied list: "Weekly shop · 16 Dec" (replacing an earlier date).
+export const shopName = (name, date) => `${name.replace(/ · \d{1,2} \w{3}$/, "")} · ${date}`.slice(0, 80);

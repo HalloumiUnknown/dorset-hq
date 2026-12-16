@@ -1,4 +1,4 @@
-// Static checks on the database migrations (supabase/migrations/*.sql). These can't prove the policies are right (that is what
+// Static checks on the database schema: the latest migration, which builds the whole schema from scratch. These can't prove the policies are right (that is what
 // supabase/tests/rls.test.sql is for, run against a throwaway project), but they catch the
 // mistakes that are easy to make when editing: a table without RLS, a grant to anon, an unsafe
 // SECURITY DEFINER function, or a new table the RLS tests don't cover.
@@ -9,7 +9,8 @@ import { readFileSync, readdirSync } from "node:fs";
 const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
 const strip = (sql) => sql.replace(/--.*$/gm, ""); // drop comments
 const migrations = readdirSync(new URL("../supabase/migrations/", import.meta.url)).filter((f) => f.endsWith(".sql")).sort();
-const schema = strip(migrations.map((f) => read(`../supabase/migrations/${f}`)).join("\n"));
+const latest = migrations.at(-1);
+const schema = strip(read(`../supabase/migrations/${latest}`));
 const rlsTests = read("../supabase/tests/rls.test.sql");
 
 const tables = [...schema.matchAll(/create table public\.(\w+)/g)].map((m) => m[1]);
@@ -19,16 +20,16 @@ const NO_POLICY = {
   "households:insert": "create_household() only",
   "household_members:insert": "create_household() / join_household() only",
   "invites:update": "join_household() marks invites used",
-  "house_devices:insert": "register_house_device() only",
-  "house_devices:update": "register_house_device() / revoke_house_device() only",
-  "area_members:update": "rows are added or removed, never changed",
-  "task_completions:update": "completions are immutable",
 };
+
+test("the latest migration rebuilds everything (drops the first version)", () => {
+  assert.match(schema, /drop table if exists public\.task_completions[^;]*cascade;/);
+});
 
 test("schema defines the expected tables", () => {
   assert.deepEqual(tables.sort(), [
-    "area_members", "areas", "house_devices", "household_members", "households", "invites", "plan_shapes",
-    "task_completions", "tasks", "templates",
+    "event_votes", "events", "house_claims", "house_tasks", "household_members", "households", "invites",
+    "shopping_items", "shopping_lists", "tasks",
   ]);
 });
 
@@ -71,14 +72,14 @@ test("nothing is granted to anon or public", () => {
 test("ownership and household columns are never writable by clients", () => {
   for (const m of schema.matchAll(/grant (insert|update) \(([^)]*)\) on public\.(\w+)/g)) {
     const cols = m[2].split(",").map((c) => c.trim());
-    for (const banned of ["owner_id", "created_by", "done_by", "used_by", "used_at", "role", "status", "user_id", "code",
-      "house_user_id", "session_id", "revoked_at"]) {
-      if (banned === "user_id" && m[1] === "insert" && m[3] === "area_members") continue; // who to let in; checked by am_insert
+    for (const banned of ["owner_id", "created_by", "added_by", "used_by", "used_at", "role", "status", "user_id", "code"]) {
       assert.ok(!cols.includes(banned), `${m[1]} on ${m[3]} includes ${banned}`);
     }
-    // A room's privacy changes only through set_area_access().
-    if (m[1] === "update") assert.ok(!cols.includes("access"), `update on ${m[3]} includes access`);
-    if (m[1] === "update") assert.ok(!cols.includes("household_id") && !cols.includes("id"), `update on ${m[3]}`);
+    if (m[1] === "update") {
+      assert.ok(!cols.includes("id") && !cols.includes("kind") && !cols.includes("list_id") && !cols.includes("week"), `update on ${m[3]}`);
+      // Only Mine/House items move into a house (sharing), checked by RLS and guard_sharing().
+      if (!["tasks", "shopping_lists"].includes(m[3])) assert.ok(!cols.includes("household_id"), `update on ${m[3]} includes household_id`);
+    }
   }
   // No whole-table insert/update grants (they would include every column).
   assert.doesNotMatch(schema, /grant [^;(]*\b(insert|update)\b[^;(]* on public\./);
@@ -96,8 +97,13 @@ test("the RLS tests touch every table", () => {
   for (const t of tables) assert.ok(rlsTests.includes(`public.${t}`), `rls.test.sql never uses public.${t}`);
 });
 
+test("sharing can only be changed by the owner", () => {
+  assert.match(schema, /create trigger tasks_guard_sharing before update on public\.tasks/);
+  assert.match(schema, /create trigger lists_guard_sharing before update on public\.shopping_lists/);
+});
+
 test("the RLS tests act as every kind of user", () => {
-  for (const who of ["anon", "outsider", "pending", "member", "admin", "owner", "newbie", "house@D_OK", "house@D_REVOKED", "house@D_NEW"]) {
+  for (const who of ["anon", "outsider", "pending", "member", "mate", "owner", "gone", "newbie", "solo"]) {
     assert.ok(rlsTests.includes(`tests.act_as('${who}')`), who);
   }
 });

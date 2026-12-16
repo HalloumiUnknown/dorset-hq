@@ -28,7 +28,7 @@ jobs:
         run: supabase db start   # also applies supabase/migrations/*.sql
       # supabase db start applies supabase/migrations itself; check it did.
       - name: Check migrations applied
-        run: psql "$DB" -v ON_ERROR_STOP=1 -c "select count(*) from public.plan_shapes"
+        run: psql "$DB" -v ON_ERROR_STOP=1 -c "select count(*) from public.shopping_items"
         env:
           DB: postgresql://postgres:postgres@127.0.0.1:54322/postgres
       - name: Run RLS tests
