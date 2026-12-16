@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   addInterval, addDays, weekStart, weeksBetween, dueDate, occursOn, tasksForDay, freqLabel, lateLabel,
-  variantFor, jobLabel, parseJob, midweek, eventStatus, uid,
+  variantFor, jobLabel, parseJob, midweek, eventStatus, uid, loginEmail, username,
 } from "../logic.js";
 
 const T = (o) => ({ title: "t", every: 1, unit: "week", fixed: false, start: "2026-12-01", last_done: null, ...o });
@@ -97,6 +97,13 @@ test("event status matches the database rule (majority yes, organiser counts)", 
   assert.equal(eventStatus(ev, [v("a", false)], members), "pending", "the organiser's own vote is ignored");
   assert.equal(eventStatus({ ...ev, kind: "guest" }, [], members), "info");
   assert.equal(eventStatus(ev, [], ["a"]), "approved", "alone in the house");
+});
+
+test("usernames become a non-deliverable email; full emails still work", () => {
+  assert.equal(loginEmail(" Joe "), "joe@dorset-hq.invalid");
+  assert.equal(loginEmail("Someone@Example.com"), "someone@example.com");
+  assert.equal(username("joe@dorset-hq.invalid"), "joe");
+  assert.equal(username("someone@example.com"), "someone@example.com");
 });
 
 test("uid makes UUIDs", () => assert.match(uid(), /^[0-9a-f-]{36}$/));

@@ -6,6 +6,17 @@ export const UNITS = ["day", "week", "month", "year"];
 export const uid = () =>
   globalThis.crypto?.randomUUID?.() ?? "10000000-1000-4000-8000-100000000000".replace(/[018]/g, (c) => (c ^ (Math.random() * 16 >> c / 4)).toString(16));
 
+// ---------- usernames ----------
+// Supabase needs an email behind every account. People sign in with a username; the app adds a
+// domain that can never receive mail (.invalid), so "forgot password" can't be used against it.
+// Something with an @ is used as a full email (older accounts).
+export const LOGIN_DOMAIN = "dorset-hq.invalid";
+export function loginEmail(name) {
+  const n = name.trim().toLowerCase();
+  return n.includes("@") ? n : `${n}@${LOGIN_DOMAIN}`;
+}
+export const username = (email = "") => email.endsWith("@" + LOGIN_DOMAIN) ? email.slice(0, -LOGIN_DOMAIN.length - 1) : email;
+
 // ---------- dates (YYYY-MM-DD strings, local time) ----------
 const pad = (n) => String(n).padStart(2, "0");
 export const fmt = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;

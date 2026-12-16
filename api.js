@@ -50,7 +50,7 @@ export async function signIn(email, password) {
   try {
     return keep(await call("/auth/v1/token?grant_type=password", { method: "POST", body: { email: email.trim(), password } }));
   } catch (e) {
-    if (e instanceof ApiError && e.status === 400) throw new ApiError("Wrong email or password.", 400, e.code);
+    if (e instanceof ApiError && e.status === 400) throw new ApiError("Wrong username or password.", 400, e.code);
     throw e;
   }
 }
