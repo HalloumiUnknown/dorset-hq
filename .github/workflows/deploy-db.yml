@@ -28,4 +28,4 @@ jobs:
       - name: Link project
         run: supabase link --project-ref "$PROJECT_REF"
       - name: Apply new migrations
-        run: supabase db push --yes
+        run: supabase db push --remote --yes   # target the linked project, not a local stack
