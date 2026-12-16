@@ -402,7 +402,7 @@ function renderMe() {
   const drop = (uid) => rest("DELETE", "household_members", { query: q({ household_id: ["eq", hid()], user_id: ["eq", uid] }) });
   const remove = (x) => { if (confirm(`Remove ${x.display_name || "this housemate"} from the house?\n\nThey keep their account and their private tasks and lists, but lose access to everything in the house. Things they shared stay, marked "former member".`)) online(() => drop(x.user_id), "Removed"); };
   return h("div", { class: "page" },
-    h("header", { class: "head" }, h("div", {}, h("p", { class: "eyebrow" }, user()?.email ?? ""), h("h1", {}, m?.display_name || "Me"))),
+    h("header", { class: "head" }, h("div", {}, h("p", { class: "eyebrow" }, L.username(user()?.email ?? "")), h("h1", {}, m?.display_name || "Me"))),
     m ? h("section", {}, h("h3", {}, "Profile"),
       h("div", { class: "card pad" }, form(() => online(() => rest("PATCH", "household_members", { query: q({ user_id: ["eq", me()] }), body: { display_name: name.value.trim() }, prefer: "return=minimal" }), "Name saved"),
         field("Your name", name, "What housemates see."), actions(h("span", { class: "spacer" }), submit("Save"))))) : null,
@@ -415,7 +415,7 @@ function renderMe() {
         h("div", { class: "grow" }, h("b", {}, x.user_id === me() ? `${x.display_name || "You"} (you)` : x.display_name || "Housemate"), h("p", { class: "meta" }, x.role === "owner" ? "Admin" : "Housemate")),
         isOwner() && x.role !== "owner" ? h("button", { class: "link danger", onclick: () => remove(x) }, "Remove") : null))),
       isOwner() ? h("div", { class: "card pad" }, h("b", {}, "Invite someone"),
-        h("p", { class: "hint" }, "You make their account in Supabase (sign-ups are off), then give them a code. It works once, for 7 days, and you approve them after they join."),
+        h("p", { class: "hint" }, "In Supabase, add a user with the email username@dorset-hq.invalid (sign-ups are off), then give them their username, password and a code. It works once, for 7 days, and you approve them after they join."),
         ...invites.map((i) => h("div", { class: "code" }, h("code", {}, i.code), h("small", {}, `until ${shortDate(i.expires_at.slice(0, 10))}`),
           h("button", { onclick: async () => { try { await navigator.clipboard.writeText(i.code); toast("Copied"); } catch { toast("Couldn't copy"); } } }, "Copy"))),
         h("button", { onclick: () => online(() => rest("POST", "invites", { body: { household_id: hid(), expires_at: new Date(Date.now() + 7 * 864e5).toISOString() }, prefer: "return=minimal" }), "Invite code made") }, "Make an invite code")) : null,
@@ -451,13 +451,13 @@ function download() {
 
 // ---------- sign in ----------
 function signInPage() {
-  const email = h("input", { type: "email", required: true, autocomplete: "username" });
+  const email = h("input", { required: true, autocomplete: "username", autocapitalize: "none", spellcheck: "false", maxlength: 120 });
   const pw = h("input", { type: "password", required: true, autocomplete: "current-password" });
   return h("div", { class: "page gate" },
     h("p", { class: "eyebrow" }, "Dorset HQ"),
     h("h1", {}, "Welcome home"),
-    h("div", { class: "card pad" }, form(async () => { await signIn(email.value, pw.value); D.clear(); tab = "today"; render(); await sync(); },
-      field("Email", email), field("Password", pw), actions(h("span", { class: "spacer" }), submit("Sign in")))),
+    h("div", { class: "card pad" }, form(async () => { await signIn(L.loginEmail(email.value), pw.value); D.clear(); tab = "today"; render(); await sync(); },
+      field("Username", email), field("Password", pw), actions(h("span", { class: "spacer" }), submit("Sign in")))),
     h("p", { class: "hint center" }, "Accounts are made by the house admin. Ask them for yours."));
 }
 
