@@ -5,8 +5,9 @@ import * as D from "./data.js";
 import { copyListOps, shopName } from "./store.js";
 import { signIn, signUp, signOut, user, rpc, rest, q, isOffline } from "./api.js";
 import { h, icon } from "./dom.js";
+import { COMMON_ITEMS } from "./items.js";
 
-const APP_VERSION = 16;   // keep equal to VERSION in sw.js (a test checks)
+const APP_VERSION = 17;   // keep equal to VERSION in sw.js (a test checks)
 
 const $ = (s) => document.querySelector(s);
 const view = $("#view");
@@ -72,6 +73,37 @@ function form(onSubmit, ...kids) {
   });
   return f;
 }
+// Swipe left to delete. `onDelete` may return false (e.g. a cancelled confirm) to snap back.
+function swipeable(row, onDelete) {
+  const wrap = h("li", { class: "swipe" }, h("div", { class: "swipe-bg", "aria-hidden": "true" }, icon("trash"), "Delete"), row);
+  let x0 = 0, y0 = 0, dx = 0, id = null, moving = false, swiped = false;
+  row.addEventListener("pointerdown", (e) => { if (e.button) return; id = e.pointerId; x0 = e.clientX; y0 = e.clientY; dx = 0; moving = false; });
+  row.addEventListener("pointermove", (e) => {
+    if (e.pointerId !== id) return;
+    const mx = e.clientX - x0, my = e.clientY - y0;
+    if (!moving) {
+      if (Math.abs(mx) < 10 && Math.abs(my) < 10) return;
+      if (Math.abs(my) > Math.abs(mx) || mx > 0) { id = null; return; }   // a scroll, or a swipe the wrong way
+      moving = true; row.setPointerCapture(id); row.style.transition = "none";
+    }
+    dx = Math.min(0, mx); row.style.transform = `translateX(${dx}px)`;
+  });
+  const end = (e) => {
+    if (e.pointerId !== id) return;
+    id = null;
+    if (!moving) return;
+    swiped = true; row.style.transition = "";
+    if (dx < -Math.min(110, row.offsetWidth * 0.35)) {
+      row.style.transform = "translateX(-100%)";
+      setTimeout(() => { if (onDelete() === false) row.style.transform = ""; }, 200);
+    } else row.style.transform = "";
+  };
+  row.addEventListener("pointerup", end);
+  row.addEventListener("pointercancel", end);
+  row.addEventListener("click", (e) => { if (swiped) { swiped = false; e.stopPropagation(); e.preventDefault(); } }, true);
+  return wrap;
+}
+
 const actions = (...kids) => h("div", { class: "actions" }, ...kids);
 const submit = (label) => h("button", { type: "submit", class: "primary" }, label);
 const danger = (label, fn) => h("button", { type: "button", class: "danger", onclick: fn }, label);
@@ -82,9 +114,9 @@ const undoTo = new Map();   // task id -> last_done before ticking (for Undo)
 
 function tick(t) {
   if (t.last_done === today()) {
-    if (!undoTo.has(t.id)) return toast("Already done today");
-    const prev = undoTo.get(t.id); undoTo.delete(t.id);
-    return D.change({ method: "PATCH", table: "tasks", match: { id: t.id }, body: { last_done: prev } });
+    if (!confirm(`Mark "${t.title}" as not done?`)) return;
+    const prev = undoTo.has(t.id) ? undoTo.get(t.id) : undefined; undoTo.delete(t.id);
+    return D.change({ method: "PATCH", table: "tasks", match: { id: t.id }, body: { last_done: L.untickedLastDone(t, today(), prev) } });
   }
   const prev = t.last_done ?? null;
   undoTo.set(t.id, prev);
@@ -92,12 +124,19 @@ function tick(t) {
   toast(`Done: ${t.title}`, () => { undoTo.delete(t.id); D.change({ method: "PATCH", table: "tasks", match: { id: t.id }, body: { last_done: prev } }); });
 }
 
+function deleteTask(t) {
+  D.change({ method: "DELETE", table: "tasks", match: { id: t.id } });
+  const { id, title, every, unit, fixed, start, last_done, shared, household_id } = t;
+  toast(`Deleted ${t.title}`, () => D.change({ method: "POST", table: "tasks", body: { id, title, every, unit, fixed, start, last_done, shared, household_id } }));
+}
+
 function taskRow({ task: t, done, late }, canTick) {
-  return h("li", { class: `task ${done ? "done" : ""} ${late ? "late" : ""}` },
+  return swipeable(h("div", { class: `task ${done ? "done" : ""} ${late ? "late" : ""}` },
     canTick ? h("button", { class: "check", "aria-pressed": String(done), "aria-label": `${done ? "Untick" : "Tick off"} ${t.title}`, onclick: () => tick(t) }, icon("check")) : h("span", { class: "check ghost", "aria-hidden": "true" }),
     h("button", { class: "body", onclick: () => taskSheet(t) },
       h("span", { class: "name" }, t.title),
-      h("span", { class: "meta" }, [L.freqLabel(t), L.lateLabel(late), t.shared ? "Shared" : ""].filter(Boolean).join(" · "))));
+      h("span", { class: "meta" }, [L.freqLabel(t), L.lateLabel(late), t.shared ? "Shared" : ""].filter(Boolean).join(" · ")))),
+  () => deleteTask(t));
 }
 
 // What the house has on a day: guests and events, housemates' shared tasks, and (from Wednesday)
@@ -117,12 +156,38 @@ function houseStrip(d) {
   return chips.length ? h("section", { class: "strip" }, h("h3", {}, d === today() ? "In the house today" : "In the house"), h("div", { class: "chips" }, ...chips)) : null;
 }
 
+let monthView = false, month = null;   // month: first of the month shown in month view
+
+function monthCalendar(mine, t0) {
+  const m = month ?? L.monthOf(day), mm = m.slice(0, 7);
+  const busy = new Set(db().events.filter((e) => L.eventStatus(e, db().votes, activeIds()) !== "declined").map((e) => e.day));
+  const shift = (n) => { month = L.addInterval(m, n, "month"); render(); };
+  const grid = h("div", { class: "month-grid" },
+    ...["M", "T", "W", "T", "F", "S", "S"].map((w) => h("small", { "aria-hidden": "true" }, w)),
+    ...L.monthGrid(m).map((d) => {
+      const dot = busy.has(d) || (d >= t0 && L.tasksForDay(mine, d, t0).some((r) => !r.done));
+      return h("button", { class: `mday ${d.slice(0, 7) !== mm ? "out" : ""} ${d === day ? "sel" : ""} ${d === t0 ? "now" : ""}`, "aria-label": longDate(d), "aria-pressed": String(d === day),
+        onclick: () => { day = d; month = m; render(); } }, h("b", {}, L.parse(d).getDate()), h("i", { class: dot ? "dot" : "dot off" }));
+    }));
+  // swipe the grid sideways to change month
+  let x0 = null;
+  grid.addEventListener("pointerdown", (e) => { x0 = e.clientX; });
+  grid.addEventListener("pointerup", (e) => { if (x0 != null && Math.abs(e.clientX - x0) > 60) shift(e.clientX < x0 ? 1 : -1); x0 = null; });
+  return h("div", { class: "month" },
+    h("div", { class: "month-head" },
+      h("button", { class: "round", "aria-label": "Previous month", onclick: () => shift(-1) }, icon("back")),
+      h("b", {}, L.parse(m).toLocaleDateString("en-AU", { month: "long", year: "numeric" })),
+      h("button", { class: "round", "aria-label": "Next month", onclick: () => shift(1) }, icon("next"))),
+    grid);
+}
+
 function renderToday() {
   const t0 = today();
-  if (day < t0) day = t0;
+  if (day < t0 && !monthView) day = t0;
   const mine = myTasks();
+  const toggle = h("button", { class: "pill view-toggle", "aria-pressed": String(monthView), onclick: () => { monthView = !monthView; month = null; if (!monthView) day = t0; render(); } }, monthView ? "Week view" : "Month view");
   const days = Array.from({ length: 14 }, (_, i) => L.addDays(t0, i));
-  const strip = h("div", { class: "days", role: "tablist", "aria-label": "Pick a day" }, ...days.map((d) => {
+  const strip = monthView ? monthCalendar(mine, t0) : h("div", { class: "days", role: "tablist", "aria-label": "Pick a day" }, ...days.map((d) => {
     const n = L.tasksForDay(mine, d, t0).filter((r) => !r.done).length, dt = L.parse(d);
     return h("button", { class: `day ${d === day ? "sel" : ""}`, role: "tab", "aria-selected": String(d === day), "aria-label": longDate(d), onclick: () => { day = d; render(); } },
       h("small", {}, d === t0 ? "Today" : dt.toLocaleDateString("en-AU", { weekday: "short" })), h("b", {}, dt.getDate()), h("i", { class: n ? "dot" : "dot off" }));
@@ -133,11 +198,13 @@ function renderToday() {
     h("header", { class: "head" },
       h("div", {}, h("p", { class: "eyebrow" }, longDate(day)), h("h1", {}, day === t0 ? "Today" : L.parse(day).toLocaleDateString("en-AU", { weekday: "long" }))),
       h("button", { class: "round primary", "aria-label": "Add a task", onclick: () => taskSheet(null) }, icon("plus"))),
+    h("div", { class: "cal-bar" }, toggle),
     strip,
     houseStrip(day),
     h("section", {},
       h("h3", {}, day === t0 ? (left ? `${left} to do` : rows.length ? "All done" : "Your tasks") : "Your tasks"),
-      rows.length ? h("ul", { class: "list" }, rows.map((r) => taskRow(r, day === t0)))
+      rows.length ? h("ul", { class: "list" }, rows.map((r) => taskRow(r, day === t0))) : null,
+      rows.length ? h("p", { class: "swipe-hint" }, "Swipe left on a task to delete it.")
         : h("div", { class: "empty" }, h("p", {}, mine.length ? "Nothing on this day." : "No tasks yet."),
           mine.length ? null : h("button", { class: "primary", onclick: () => taskSheet(null) }, "Add your first task"))));
 }
@@ -210,11 +277,17 @@ function jobRow(job) {
     h("button", { class: "link", onclick: () => D.change({ method: "PATCH", table: "house_claims", match: claimKey, body: { done: false } }) }, "Undo"),
     h("span", { class: "done-badge", "aria-label": "Done" }, icon("check")));
   else if (c.done) action = h("span", { class: "done-badge", "aria-label": "Done" }, icon("check"));
-  return h("li", { class: `card job ${c ? "" : "free"} ${c?.done ? "done" : ""}` },
+  return swipeable(h("div", { class: `card job ${c ? "" : "free"} ${c?.done ? "done" : ""}` },
     h("button", { class: "body", onclick: () => jobSheet(job) },
       h("span", { class: "name" }, job.title), v ? h("span", { class: "variant" }, v, " this week") : null,
       h("span", { class: "meta" }, status)),
-    action);
+    action), () => deleteJob(job));
+}
+
+function deleteJob(job) {
+  if (!confirm(`Delete "${job.title}" for everyone in the house?`)) return false;
+  D.change({ method: "DELETE", table: "house_tasks", match: { id: job.id } });
+  toast(`Deleted ${job.title}`);
 }
 
 function eventRow(e) {
@@ -249,7 +322,8 @@ function renderHouse() {
       h("h3", {}, `This week · ${shortDate(w)} – ${shortDate(L.addDays(w, 6))}`),
       jobs.length && activeIds().length > 1 ? h("p", { class: "hint share" }, `Fair share: up to ${L.fairShare(jobs.length, activeIds().length)} job${L.fairShare(jobs.length, activeIds().length) > 1 ? "s" : ""} each until Thursday, then anyone can take what's left.`) : null,
       free.length && L.midweek(today()) ? h("p", { class: "nudge" }, icon("bell"), `${free.length} job${free.length > 1 ? "s are" : " is"} still free this week. Could you take one?`) : null,
-      jobs.length ? h("ul", { class: "list" }, jobs.map(jobRow))
+      jobs.length ? h("ul", { class: "list" }, jobs.map(jobRow)) : null,
+      jobs.length ? h("p", { class: "swipe-hint" }, "Tap a job to edit it, or swipe left to delete it.")
         : h("div", { class: "empty" }, h("p", {}, "No house jobs yet."), h("button", { class: "primary", onclick: () => jobSheet(null) }, "Add a house job"))),
     h("section", {},
       h("h3", {}, "Coming up"),
@@ -278,7 +352,7 @@ function jobSheet(job) {
   },
   field("Job", title),
   field("Takes turns (optional)", turns, "Different each week, in this order. This week is the first one."),
-  actions(isNew ? null : danger("Delete", () => { if (confirm(`Delete "${job.title}" for everyone?`)) { D.change({ method: "DELETE", table: "house_tasks", match: { id: job.id } }); closeSheet(); } }),
+  actions(isNew ? null : danger("Delete", () => { if (deleteJob(job) !== false) closeSheet(); }),
     h("span", { class: "spacer" }), submit(isNew ? "Add job" : "Save"))));
 }
 
@@ -331,6 +405,47 @@ function joinPage() {
 // ---------- Shop ----------
 const listItems = (id) => db().items.filter((i) => i.list_id === id);
 let addInput = null;
+// The add-an-item picker: common items to scroll or search, then an amount to pick or type.
+// Kept between renders (like addInput) so syncing doesn't reset what you're choosing.
+const picker = { list: null, open: false, item: null, panel: null, amount: null };
+
+function drawPicker() {
+  const p = picker, list = p.list;
+  const close = h("button", { type: "button", class: "link", onclick: () => { p.open = false; p.item = null; addInput.value = ""; drawPicker(); } }, "Close");
+  if (!p.open) return p.panel.replaceChildren();
+  if (p.item) {
+    const it = p.item, group = "amount-" + L.uid();
+    p.amount = h("input", { placeholder: it.options.length ? "Or type an amount" : "Amount (optional), e.g. 2", maxlength: 40, autocomplete: "off", enterkeyhint: "done", "aria-label": "Amount" });
+    const opts = it.options.length ? h("div", { class: "seg", role: "radiogroup", "aria-label": "Amount" }, it.options.map((o) => {
+      const r = h("input", { type: "radio", name: group, value: o });
+      r.addEventListener("change", () => { if (r.checked) p.amount.value = o; });
+      return h("label", {}, r, h("span", {}, o));
+    })) : null;
+    p.amount.addEventListener("input", () => p.panel.querySelectorAll(".seg input").forEach((r) => { r.checked = r.value === p.amount.value; }));
+    const f = h("form", { class: "pick-amount" },
+      h("div", { class: "pick-head" }, h("button", { type: "button", class: "round", "aria-label": "Back to items", onclick: () => { p.item = null; drawPicker(); } }, icon("back")), h("b", {}, it.name)),
+      opts, p.amount,
+      h("div", { class: "actions" }, close, h("span", { class: "spacer" }), h("button", { type: "submit", class: "primary" }, "Add to list")));
+    f.addEventListener("submit", (e) => {
+      e.preventDefault();
+      D.change({ method: "POST", table: "shopping_items", body: { id: L.uid(), list_id: list.id, name: L.itemName(it.name, p.amount.value) } });
+      p.item = null; addInput.value = ""; drawPicker();
+    });
+    p.panel.replaceChildren(f);
+    if (!it.options.length) p.amount.focus();
+    return;
+  }
+  const q = addInput.value.trim(), hits = L.searchItems(COMMON_ITEMS, q);
+  const choose = (it) => { p.item = it; drawPicker(); };
+  const rows = [];
+  if (q && !hits.some((i) => i.name.toLowerCase() === q.toLowerCase())) rows.push(h("button", { type: "button", class: "pick custom", onclick: () => choose({ name: q, options: [] }) }, icon("plus"), `Add “${q}”`));
+  let cat = null;
+  for (const it of hits) {
+    if (!q && it.category !== cat) rows.push(h("h4", {}, (cat = it.category)));
+    rows.push(h("button", { type: "button", class: "pick", onclick: () => choose(it) }, h("span", {}, it.name), h("small", {}, it.options.join(" · "))));
+  }
+  p.panel.replaceChildren(h("div", { class: "pick-bar" }, h("small", {}, q ? "Tap one, or add what you typed" : "Common items, or type anything"), close), h("div", { class: "pick-list" }, ...rows));
+}
 
 function renderShop() {
   const list = db().lists.find((l) => l.id === openListId);
@@ -351,15 +466,22 @@ function renderShop() {
 function listPage(list) {
   const its = listItems(list.id), left = its.filter((i) => !i.done), got = its.filter((i) => i.done);
   const canEdit = list.owner_id === me();
-  if (!addInput) addInput = h("input", { placeholder: "Add an item", maxlength: 120, autocomplete: "off", enterkeyhint: "done", "aria-label": "Add an item" });
+  if (!addInput) {
+    addInput = h("input", { placeholder: "Add an item", maxlength: 120, autocomplete: "off", enterkeyhint: "next", "aria-label": "Add an item" });
+    picker.panel = h("div", { class: "picker" });
+    addInput.addEventListener("focus", () => { if (!picker.open || picker.item) { picker.open = true; picker.item = null; drawPicker(); } });
+    addInput.addEventListener("input", () => { picker.open = true; picker.item = null; drawPicker(); });
+  }
+  if (picker.list?.id !== list.id) { picker.list = list; picker.open = false; picker.item = null; addInput.value = ""; drawPicker(); }
+  picker.list = list;
   const add = h("form", { class: "quick-add" }, addInput, h("button", { type: "submit", class: "primary", "aria-label": "Add" }, icon("plus")));
   add.addEventListener("submit", (e) => {
     e.preventDefault();
-    const name = addInput.value.trim();
-    if (!name) return;
-    addInput.value = "";
-    D.change({ method: "POST", table: "shopping_items", body: { id: L.uid(), list_id: list.id, name } });
-    addInput.focus();
+    const q = addInput.value.trim();
+    picker.open = true;
+    picker.item = q ? COMMON_ITEMS.find((i) => i.name.toLowerCase() === q.toLowerCase()) ?? { name: q, options: [] } : null;
+    drawPicker();
+    if (!q) addInput.focus();
   });
   const item = (i) => h("li", { class: `item ${i.done ? "done" : ""}` },
     h("button", { class: "check", "aria-pressed": String(i.done), "aria-label": `${i.done ? "Untick" : "Tick"} ${i.name}`,
@@ -371,7 +493,7 @@ function listPage(list) {
       h("button", { class: "round", "aria-label": "All lists", onclick: () => { openListId = null; render(); } }, icon("back")),
       h("div", { class: "grow" }, h("p", { class: "eyebrow" }, list.shared ? `Shared with the house${canEdit ? "" : ` · ${nameOf(list.owner_id)}'s`}` : "Only you"), h("h1", { class: "sub" }, list.name)),
       h("button", { class: "round", "aria-label": "List options", onclick: () => listSheet(list) }, icon("more"))),
-    add,
+    add, picker.panel,
     left.length ? h("ul", { class: "items" }, left.map(item)) : h("p", { class: "empty" }, its.length ? "Everything's in the trolley." : "Add what you need above."),
     got.length ? h("section", {}, h("h3", {}, `Got · ${got.length}`), h("ul", { class: "items" }, got.map(item))) : null,
     its.length ? h("button", { class: "wide", onclick: () => newShop(list) }, icon("repeat"), " Start a new shop from this list") : null);
@@ -498,9 +620,9 @@ function render() {
   document.body.classList.toggle("gated", !signedIn || !D.status.loaded);
   if (!signedIn) return view.replaceChildren(signInPage());
   if (!D.status.loaded) return view.replaceChildren(h("p", { class: "empty loading" }, D.status.offline ? "You're offline and nothing is saved on this phone yet." : "Opening…"));
-  const typing = document.activeElement === addInput;
+  const focused = view.contains(document.activeElement) ? document.activeElement : null;
   view.replaceChildren({ today: renderToday, house: renderHouse, shop: renderShop, me: renderMe }[tab]());
-  if (typing && addInput.isConnected) addInput.focus();
+  if (focused?.isConnected && (focused === addInput || picker.panel?.contains(focused))) focused.focus();
   document.querySelectorAll("nav button").forEach((b) => b.setAttribute("aria-current", b.dataset.tab === tab ? "page" : "false"));
   $("nav [data-tab=me]").classList.toggle("has-badge", isOwner() && db().members.some((m) => m.status === "pending"));
   $("nav [data-tab=house]").classList.toggle("has-badge", inHouse() && db().events.some((e) => e.kind === "event" && e.created_by !== me() && e.day >= today()

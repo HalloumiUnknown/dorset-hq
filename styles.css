@@ -223,3 +223,46 @@ dialog.sheet.open::backdrop { background: rgba(0, 0, 0, .3); }
 .sheet-head h2 { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* swipe left to delete */
+.swipe { position: relative; border-radius: var(--r-card); overflow: hidden; list-style: none; }
+.swipe-bg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding-right: 22px; background: var(--danger); color: #fff; font-weight: 600; font-size: .9rem; border-radius: var(--r-card); }
+.swipe-bg .ic { width: 18px; height: 18px; }
+.swipe > .task, .swipe > .card { position: relative; display: flex; align-items: center; overflow: hidden; touch-action: pan-y; transition: transform .2s var(--ease), opacity .3s; }
+.swipe-hint { text-align: center; color: var(--muted); font-size: .8rem; margin: 10px 0 0; }
+
+/* month view */
+.cal-bar { display: flex; justify-content: flex-end; margin: -6px 0 8px; }
+.pill { min-height: 34px; padding: 6px 14px; border-radius: 99px; font-size: .85rem; font-weight: 600; background: var(--surface-2); box-shadow: none; }
+.month { background: var(--surface); border-radius: var(--r-card); box-shadow: var(--shadow); padding: 12px; }
+.month-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.month-head .round { width: 40px; height: 40px; min-height: 0; box-shadow: none; background: var(--surface-2); }
+.month-head b { font-size: 1.05rem; letter-spacing: -.01em; }
+.month-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; touch-action: pan-y; }
+.month-grid > small { text-align: center; font-size: .7rem; font-weight: 600; color: var(--muted); padding: 2px 0 4px; }
+.mday { min-height: 46px; padding: 4px 0; display: grid; justify-items: center; align-content: center; gap: 3px; border-radius: 14px; background: transparent; box-shadow: none; font-weight: 500; }
+.mday b { font-size: .95rem; font-weight: 600; }
+.mday.out { color: var(--muted); opacity: .55; }
+.mday.now b { color: var(--accent); }
+.mday.sel { background: var(--ink-btn); color: var(--ink-btn-text); opacity: 1; }
+.mday.sel b { color: inherit; }
+.mday .dot { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
+.mday .dot.off { background: transparent; }
+.mday.sel .dot { background: var(--ink-btn-text); }
+
+/* shopping item picker */
+.picker:empty { display: none; }
+.picker { background: var(--surface); border-radius: var(--r-card); box-shadow: var(--shadow); margin: -6px 0 16px; overflow: hidden; animation: fade .2s var(--ease); }
+.pick-bar { display: flex; align-items: center; justify-content: space-between; padding: 8px 8px 8px 18px; border-bottom: 1px solid var(--line); color: var(--muted); }
+.pick-list { max-height: 46vh; overflow-y: auto; overscroll-behavior: contain; }
+.pick-list h4 { margin: 0; padding: 12px 18px 4px; font-size: .72rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); position: sticky; top: 0; background: var(--surface); }
+.pick { width: 100%; display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 12px 18px; min-height: 48px; border-radius: 0; background: transparent; box-shadow: none; text-align: left; font-weight: 500; border-top: 1px solid var(--line); }
+.pick small { color: var(--muted); font-weight: 400; font-size: .78rem; text-align: right; }
+.pick.custom { justify-content: flex-start; align-items: center; color: var(--accent); font-weight: 600; border-top: 0; }
+.pick.custom .ic { width: 18px; height: 18px; }
+.pick-amount { display: grid; gap: 12px; padding: 12px 16px 14px; }
+.pick-head { display: flex; align-items: center; gap: 10px; }
+.pick-head .round { width: 38px; height: 38px; min-height: 0; box-shadow: none; background: var(--surface-2); }
+.pick-head b { font-size: 1.1rem; }
+.pick-amount > input { font: inherit; padding: 12px 16px; border: 1px solid var(--line-strong); border-radius: 14px; background: var(--surface-2); color: var(--text); min-height: 48px; }
+.pick-amount .actions { margin: 0; }
