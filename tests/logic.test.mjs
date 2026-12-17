@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import * as L from "../logic.js";
 import {
   addInterval, addDays, weekStart, weeksBetween, dueDate, occursOn, tasksForDay, freqLabel, lateLabel,
   variantFor, jobLabel, parseJob, midweek, eventStatus, uid, loginEmail, username, validUsername, claimStreakBlocked, fairShare, fairShareBlocked,
@@ -128,3 +129,41 @@ test("fair share: jobs / people rounded up, lifted from Thursday", () => {
 });
 
 test("uid makes UUIDs", () => assert.match(uid(), /^[0-9a-f-]{36}$/));
+
+test("unticking makes a task due today again", () => {
+  const t = { every: 1, unit: "week", fixed: false, start: "2026-01-01", last_done: "2026-12-17" };
+  assert.equal(L.untickedLastDone(t, "2026-12-17", "2026-12-03"), "2026-12-03", "remembered value wins");
+  assert.equal(L.untickedLastDone(t, "2026-12-17", null), null);
+  const back = L.untickedLastDone(t, "2026-12-17");
+  assert.equal(L.dueDate({ ...t, last_done: back }), "2026-12-17");
+  const m = { every: 1, unit: "month", fixed: false, start: "2026-01-01" };
+  assert.equal(L.dueDate({ ...m, last_done: L.untickedLastDone(m, "2026-03-31") }), "2026-03-28", "month clamp lands on or before today");
+  const f = { every: 1, unit: "week", fixed: true, start: "2026-12-03", last_done: "2026-12-17" };
+  assert.equal(L.dueDate({ ...f, last_done: L.untickedLastDone(f, "2026-12-17") }), "2026-12-17");
+});
+
+test("month grid covers the month in whole Monday weeks", () => {
+  assert.equal(L.monthOf("2026-12-17"), "2026-12-01");
+  const g = L.monthGrid("2026-12-01");
+  assert.equal(g[0], "2026-11-30"); assert.equal(g.at(-1), "2027-01-03"); assert.equal(g.length, 35);
+  assert.equal(L.monthGrid("2027-02-01").length, 28, "Feb 2027 starts on a Monday");
+  for (const m of ["2026-01-01", "2026-06-01", "2027-08-01"]) { const x = L.monthGrid(m); assert.equal(x.length % 7, 0); assert.ok(x.includes(m)); }
+});
+
+test("common item search and saved names", () => {
+  const items = [{ name: "Cheese (block)" }, { name: "Shredded cheese" }, { name: "Milk" }];
+  assert.deepEqual(L.searchItems(items, "chee").map((i) => i.name), ["Cheese (block)", "Shredded cheese"]);
+  assert.equal(L.searchItems(items, " ").length, 3);
+  assert.equal(L.itemName("Milk", "2 L"), "Milk · 2 L");
+  assert.equal(L.itemName(" Milk ", "  "), "Milk");
+});
+
+test("common items data is well formed", async () => {
+  const { COMMON_ITEMS } = await import("../items.js");
+  const names = new Set();
+  for (const i of COMMON_ITEMS) {
+    assert.ok(i.name && i.category && i.unit && i.options.length, i.name);
+    assert.ok(!names.has(i.name), `duplicate ${i.name}`); names.add(i.name);
+    assert.ok(L.itemName(i.name, i.options.at(-1)).length <= 120);
+  }
+});

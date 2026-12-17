@@ -1,7 +1,7 @@
 // Offline shell cache. Bump VERSION on each deploy so clients pick up new files.
-const VERSION = "dorset-hq-v16";
+const VERSION = "dorset-hq-v17";
 const SHELL = [
-  "./", "index.html", "styles.css", "app.js", "logic.js", "store.js", "data.js", "api.js", "config.js", "dom.js", "fonts/InterVariable.woff2",
+  "./", "index.html", "styles.css", "app.js", "logic.js", "store.js", "data.js", "api.js", "config.js", "dom.js", "items.js", "fonts/InterVariable.woff2",
   "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png",
 ];
 

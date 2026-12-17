@@ -138,3 +138,27 @@ export function eventStatus(ev, votes, memberIds) {
   if (no * 2 >= members.size) return "declined";
   return "pending";
 }
+
+// Unticking a task done today: put last_done back so the task is due today again.
+// `prev` is what it was before ticking, when the app still remembers it.
+export function untickedLastDone(t, today, prev) {
+  if (prev !== undefined) return prev;
+  return t.fixed ? addDays(today, -1) : addInterval(today, -t.every, t.unit);
+}
+
+// Month view: the first of the month, and the Monday-start weeks that cover it.
+export const monthOf = (s) => s.slice(0, 8) + "01";
+export function monthGrid(first) {
+  const start = weekStart(first), next = addInterval(first, 1, "month"), days = [];
+  for (let d = start; d < next || days.length % 7; d = addDays(d, 1)) days.push(d);
+  return days;
+}
+
+// Shopping: common items matching what's typed (names starting with it first), and the saved name.
+export function searchItems(items, q) {
+  const s = q.trim().toLowerCase();
+  if (!s) return items;
+  const hits = items.filter((i) => i.name.toLowerCase().includes(s));
+  return [...hits.filter((i) => i.name.toLowerCase().startsWith(s)), ...hits.filter((i) => !i.name.toLowerCase().startsWith(s))];
+}
+export const itemName = (name, amount) => (amount?.trim() ? `${name.trim()} · ${amount.trim()}` : name.trim()).slice(0, 120);
